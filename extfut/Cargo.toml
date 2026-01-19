@@ -1,0 +1,13 @@
+[package]
+name = "extfut"
+version = "0.1.0"
+edition = "2024"
+authors = ["Markku Sukanen <markku.sukanen@gmail.com>"]
+
+[dependencies]
+
+[lib]
+name = "extfut"
+
+[badges]
+maintenance = { status = "experimental" }
