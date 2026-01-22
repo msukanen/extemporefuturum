@@ -3,3 +3,8 @@ target
 debug
 *.lock
 *.import
+*.so
+*.dll
+*.exe
+*.abp
+*.apk
