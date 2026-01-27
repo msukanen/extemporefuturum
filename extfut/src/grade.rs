@@ -1,6 +1,9 @@
+//! [Grade] and a more specific [EquipmentGrade] live here.
 use std::{fmt::Display, ops::AddAssign};
 
 use serde::{Deserialize, Serialize};
+
+use crate::xp::{PartialXperienced, XP, Xperienced};
 
 /// Equipment rank/grade ladder.
 #[derive(Debug, PartialEq, PartialOrd, Eq, Ord, Clone, Copy, Deserialize, Serialize)]
@@ -13,12 +16,6 @@ pub enum Grade {
     X, Xplus,
 }
 
-impl Grade {
-  pub fn is_maxed(&self) -> bool {
-    *self == Self::Xplus
-  }
-}
-
 impl Default for Grade {
     /// Get some default rank, which is by definition the lowest rung at [Rank::F].
     fn default() -> Self {
@@ -27,13 +24,23 @@ impl Default for Grade {
 }
 
 impl Grade {
-    const fn xp_next_rank(&self) -> u32 {
+    /// Is the [Grade] maxed?
+    pub fn is_maxed(&self) -> bool {
+        *self == Self::Xplus
+    }
+
+    /// Get amount of XP required for the next [Grade].
+    const fn xp_next_rank_(&self) -> XP {
         match self {
             Self::F => 500,
-            other => (other.prev().xp_next_rank() as f32 * 1.5) as u32,
+            other => (other.prev().xp_next_rank_() as f32 * 1.5) as XP,
         }
     }
 
+    /// Get next [Grade].
+    /// 
+    /// The [Grade] returned will be same as `self` if `self` is maxed out.
+    /// 
     const fn next(&self) -> Self {
         match &self {
             Self::F => Self::E,
@@ -54,9 +61,17 @@ impl Grade {
         }
     }
 
-    fn advance(&mut self) -> Self {
+    /// Advance `self` to next [Grade].
+    /// 
+    /// Return an indicator whether advancement actually happened.
+    /// 
+    fn advance(&mut self) -> bool {
+        if self.is_maxed() {
+            return false
+        }
+
         *self = self.next();
-        *self
+        true
     }
 
     /// Previous [Rank].
@@ -81,9 +96,19 @@ impl Grade {
     }
 }
 
+impl PartialXperienced for Grade {
+    fn xp_next_rank(&self) -> XP {
+        self.xp_next_rank_()
+    }
+}
+
+/// A trait for anything graded/ranked/rated.
 pub trait Rated {
+    /// Grade of the thing.
     fn grade(&self) -> Grade;
+    /// Power (or other) modifier of the thing.
     fn pmod(&self) -> f32;
+    /// Check if the thing is maxed out.
     fn is_maxed(&self) -> bool;
 }
 
@@ -112,7 +137,7 @@ impl Display for Grade {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct EquipmentGrade {
     rank: Grade,
-    xp: u32,
+    xp: XP,
 }
 
 impl Default for EquipmentGrade {
@@ -131,7 +156,8 @@ impl Display for EquipmentGrade {
     }
 }
 
-const fn grade_pmod(grade: &Grade) -> f32 {
+/// Const helper for non-const [Rated::pmod()]-like trait functions.
+pub(crate) const fn grade_pmod(grade: &Grade) -> f32 {
     match grade {
         Grade::F => 1.0,
         //TODO: more refined power grading. For now we just ramp each step up by 20%.
@@ -153,13 +179,13 @@ impl Rated for EquipmentGrade {
     }
 }
 
-impl AddAssign<u32> for EquipmentGrade {
+impl AddAssign<XP> for EquipmentGrade {
     /// Add XP to equipment's grade.
     ///
     /// If added XP makes current XP exceed max XP, grade is upgraded (if possible);
     /// values are left at max if/when stat cap is reached.
     /// 
-    fn add_assign(&mut self, rhs: u32) {
+    fn add_assign(&mut self, rhs: XP) {
         if self.is_maxed() {
             return;
         }
@@ -175,33 +201,44 @@ impl AddAssign<u32> for EquipmentGrade {
 
 impl EquipmentGrade {
     /// Advance to next rank, if possible.
-    pub fn advance(&mut self) {
+    /// 
+    /// Return an indicator whether advancement actually happened.
+    /// 
+    pub fn advance(&mut self) -> bool {
         if self.rank.is_maxed() {
-            self.xp = self.xp_next_rank()
+            self.xp = self.xp_next_rank();
+            false
         } else {
             self.rank.advance();
             self.xp = 0;
+            true
         }
     }
+}
 
-    pub const fn xp_next_rank(&self) -> u32 {
+impl Xperienced for EquipmentGrade {
+    fn xp(&self) -> XP {
+        self.xp
+    }
+}
+
+impl PartialXperienced for EquipmentGrade {
+    fn xp_next_rank(&self) -> XP {
         self.rank.xp_next_rank()
     }
 }
 
 #[cfg(test)]
 mod grade_tests {
-    use crate::grade::{EquipmentGrade, Grade, Rated};
+    use crate::{grade::{EquipmentGrade, Grade, Rated}, xp::PartialXperienced};
 
     #[test]
-    fn sanityread_xp_next_rank() {
+    fn sanity_of_xp_next_rank() {
         let _ = env_logger::try_init();
         let mut rank = Grade::default();
         loop {
             log::info!("{rank}, next XP: {}", rank.xp_next_rank());
-            let old_rank = rank;
-            rank.advance();
-            if rank == old_rank {
+            if !rank.advance() {
                 break;
             }
         }
@@ -213,9 +250,7 @@ mod grade_tests {
         let mut grade = EquipmentGrade::default();
         loop {
             log::info!("{grade}, pmod(): {}", grade.pmod());
-            grade.advance();
-            if grade.is_maxed() {
-                log::info!("{grade} … maxed, pmod(): {}", grade.pmod());
+            if !grade.advance() {
                 break;
             }
         }
