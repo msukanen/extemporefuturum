@@ -3,9 +3,14 @@
 //! *) English needs a much better word for spacecraft than "ship". Some other languages have their own for it, why not English?
 use std::{collections::HashSet, fs};
 
-use dicebag::DiceExt;
+use dicebag::{DiceExt, RandomOf};
+use extfut_pm::{PartialXperienced, Xperienced};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
+
+use crate::{rank::Rank, ship::size::ShipSize, xp::XP};
+
+pub mod size;
 
 // use crate::grade::Grade;
 
@@ -41,15 +46,19 @@ lazy_static! {
 }
 
 /// [Ships][Ship] in general.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Xperienced, PartialXperienced)]
 pub struct Ship {
     /// [Ship]'s name.
     name: String,
     name_is_autogen: bool,
     /// [Ship]'s registry ID, e.g. "ABC-123".
     registry: String,
-    // pub grade: Grade,
+    /// [Size][ShipSize] of the [Ship].
     pub size: ShipSize,
+    
+    rank: Rank,
+    xp: XP,
+    next_xp: XP,
 }
 
 impl Default for Ship {
@@ -62,6 +71,9 @@ impl Default for Ship {
             registry,
             // grade: Grade::default(),
             size: ShipSize::default(),
+            rank: 0,
+            xp: 0,
+            next_xp: 0,
         }
     }
 }
@@ -114,8 +126,7 @@ impl Ship {
 
 /// Generate random name for e.g. a [Ship].
 pub fn gen_random_ship_name() -> String {
-    //TODO: name variety, lots of it!
-    "UNNAMED <TODO>".to_string()
+    SHIP_NAMES.random_of().to_string()
 }
 
 // const SHIP_REGISTRY_ABC: &'static str = "ABCDEFGHIJKLMNOPRSTUVWXYZ";
@@ -140,31 +151,4 @@ pub fn gen_random_ship_registry(ship_name: &str) -> String {
     let ch3 = SHIP_REGISTRY_ABC.chars().nth(index3).unwrap();
 
     fmt3_(ch1, ch2, ch3)
-}
-
-/// [Ship] size categories from the [smallest][ShipSize::Tiny] spaceworthy
-/// to a humongous [megaship][ShipSize::Megaship].
-/// 
-/// Note: [Player][crate::player::Player] ship(s) are considered [smallish][ShipSize::SmallMedium] (with some late-game exception(s)?).
-///
-//TODO: some comparison "examples" for mental image…
-#[derive(Debug, Deserialize, Serialize, PartialEq, PartialOrd, Eq, Ord)]
-pub enum ShipSize {
-    Tiny,
-    Small,
-    SmallMedium,
-    Medium,
-    LargeMedium,
-    Large,
-    VeryLarge,
-    Huge,
-    Gigantic,
-    Megaship,
-}
-
-impl Default for ShipSize {
-    /// Return a [Player][crate::player::Player]-suitable default [ShipSize].
-    fn default() -> Self {
-        Self::SmallMedium
-    }
 }
