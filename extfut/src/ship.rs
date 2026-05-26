@@ -7,9 +7,10 @@ use dicebag::DiceExt;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use crate::grade::Grade;
+// use crate::grade::Grade;
 
 lazy_static! {
+    /// Ship names to randomly select from.
     static ref SHIP_NAMES: HashSet<&'static str> = {
         let mut names = HashSet::new();
         const SN_FN: &'static str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/ship-names.json");
@@ -47,7 +48,7 @@ pub struct Ship {
     name_is_autogen: bool,
     /// [Ship]'s registry ID, e.g. "ABC-123".
     registry: String,
-    pub grade: Grade,
+    // pub grade: Grade,
     pub size: ShipSize,
 }
 
@@ -59,7 +60,7 @@ impl Default for Ship {
             name,
             name_is_autogen: true,
             registry,
-            grade: Grade::default(),
+            // grade: Grade::default(),
             size: ShipSize::default(),
         }
     }
