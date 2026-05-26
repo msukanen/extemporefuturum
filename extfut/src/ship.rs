@@ -1,13 +1,45 @@
 //! [Ship]… or rather, a space ship more specifically.
 //! 
 //! *) English needs a much better word for spacecraft than "ship". Some other languages have their own for it, why not English?
+use std::{collections::HashSet, fs};
+
 use dicebag::DiceExt;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
 use crate::grade::Grade;
 
-/// [Ships][Ship] in general from [Player][crate::player::Player] ship(s) to their enemies'.
+lazy_static! {
+    static ref SHIP_NAMES: HashSet<&'static str> = {
+        let mut names = HashSet::new();
+        const SN_FN: &'static str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/ship-names.json");
+        if let Ok(ship_names) = fs::read_to_string(SN_FN) {
+            #[derive(Deserialize)]
+            struct Names {
+                names: Vec<String>,
+            }
+            let ns = serde_json::from_str::<Names>(&ship_names);
+            if let Ok(names_struct) = ns {
+                for name in names_struct.names {
+                    let n: &'static str = Box::leak(name.into_boxed_str());
+                    names.insert(n);
+                }
+            }
+            names
+        } else {
+            log::warn!("No '{SN_FN}' found and thus resorting to default ship names…", );
+            names.insert("Ant");
+            names.insert("Bucket");
+            names.insert("Clanker");
+            names.insert("Dinger");
+            names.insert("Elephant");
+            // TODO ...etc.
+            names
+        }
+    };
+}
+
+/// [Ships][Ship] in general.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Ship {
     /// [Ship]'s name.
@@ -60,7 +92,6 @@ impl Ship {
         if !self.name_is_autogen {
             return;
         }
-
         self.name_is_autogen = false;
 
         let xth_abc = || -> char {SHIP_REGISTRY_ABC.chars().nth((1.d(*SHIP_REGISTRY_ABC_LEN) - 1) as usize).unwrap()};
@@ -86,7 +117,8 @@ pub fn gen_random_ship_name() -> String {
     "UNNAMED <TODO>".to_string()
 }
 
-const SHIP_REGISTRY_ABC: &'static str = "ABCDEFGHIJKLMNOPQRSTUVXYZ";
+// const SHIP_REGISTRY_ABC: &'static str = "ABCDEFGHIJKLMNOPRSTUVWXYZ";
+const SHIP_REGISTRY_ABC: &'static str = "ADEHIJKLMNOPRSTUVYÄÖ";
 lazy_static! {
     static ref SHIP_REGISTRY_ABC_LEN: usize = SHIP_REGISTRY_ABC.len();
 }

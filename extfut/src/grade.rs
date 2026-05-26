@@ -260,8 +260,10 @@ mod grade_tests {
     fn gradual_levelup() {
         let _ = env_logger::try_init();
         let mut grade = EquipmentGrade::default();
+        let mut gexp = 100;
         loop {
-            grade += 100;
+            grade += gexp;
+            gexp += 100;
             log::info!("{grade}");
             if grade.is_maxed() {
                 break;
