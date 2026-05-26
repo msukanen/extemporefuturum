@@ -2,7 +2,10 @@
 name = "extfut"
 version = "0.1.0"
 edition = "2024"
-authors = ["Markku Sukanen <markku.sukanen@gmail.com>"]
+authors = [
+    "Markku Sukanen <markku.sukanen@gmail.com>",
+    "Anita Kai <anikaiful@gmail.com>"
+]
 
 [lib]
 name = "extfut"
@@ -12,10 +15,10 @@ crate-type = ["cdylib"]
 maintenance = { status = "experimental" }
 
 [dependencies]
-dicebag = "0.3.11"
-env_logger = "0.11.8"
+dicebag = "0.3"
+env_logger = "0.11"
 godot = "0.4.5"
-lazy_static = "1.5.0"
-log = "0.4.29"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
+lazy_static = "1.5"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
