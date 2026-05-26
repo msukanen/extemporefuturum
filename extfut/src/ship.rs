@@ -91,7 +91,6 @@ lazy_static! {
     static ref SHIP_REGISTRY_ABC_LEN: usize = SHIP_REGISTRY_ABC.len();
 }
 
-
 /// Generate some random-ish "ship registry ID".
 /// 
 /// # Return
