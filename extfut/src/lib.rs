@@ -1,5 +1,5 @@
 //! Extempore Futurum …
 pub mod grade;
-pub mod player;
+pub mod entity;
 pub mod ship;
 pub mod xp;
