@@ -8,14 +8,18 @@ use extfut_pm::{PartialXperienced, Xperienced};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use crate::{rank::Rank, ship::size::ShipSize, xp::XP};
+use crate::{error::StatError, rank::Rank, ship::{hp::HP, size::ShipSize}, xp::XP};
 
+pub mod drydock;
+pub mod hp;
 pub mod size;
-
-// use crate::grade::Grade;
 
 lazy_static! {
     /// Ship names to randomly select from.
+    /// 
+    /// We try read in `/data/ship-names.json` and fall back to
+    /// (super simple) hardcoded names if said file is not found.
+    /// 
     static ref SHIP_NAMES: HashSet<&'static str> = {
         let mut names = HashSet::new();
         const SN_FN: &'static str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/ship-names.json");
@@ -27,6 +31,7 @@ lazy_static! {
             let ns = serde_json::from_str::<Names>(&ship_names);
             if let Ok(names_struct) = ns {
                 for name in names_struct.names {
+                    // blatant leak: the names are supposed to live thro whole runtime anyway.
                     let n: &'static str = Box::leak(name.into_boxed_str());
                     names.insert(n);
                 }
@@ -46,7 +51,7 @@ lazy_static! {
 }
 
 /// [Ships][Ship] in general.
-#[derive(Debug, Deserialize, Serialize, Xperienced, PartialXperienced)]
+#[derive(Debug, Clone, Deserialize, Serialize, Xperienced, PartialXperienced)]
 pub struct Ship {
     /// [Ship]'s name.
     name: String,
@@ -59,18 +64,21 @@ pub struct Ship {
     rank: Rank,
     xp: XP,
     next_xp: XP,
+
+    hp: HP,
 }
 
 impl Default for Ship {
     fn default() -> Self {
         let name = gen_random_ship_name();
         let registry = gen_random_ship_registry(&name);
+        let size = ShipSize::default();
         Self {
             name,
             name_is_autogen: true,
             registry,
-            // grade: Grade::default(),
-            size: ShipSize::default(),
+            hp: size.default_hp(),
+            size,
             rank: 0,
             xp: 0,
             next_xp: 0,
@@ -78,8 +86,15 @@ impl Default for Ship {
     }
 }
 
-fn fmt3_(ch1:char, ch2: char, ch3: char) -> String {
-    format!("{ch1}{ch2}{ch3}-{}{}{}", 1.d(9), 1.d(9), 1.d(9))
+/// ABC-123 formatter with `123`-part randomized.
+macro_rules! fmt_rnd3_ {
+    ($ch1:expr, $ch2:expr, $ch3:expr) => {
+        format!("{}{}{}-{}{}{}", $ch1, $ch2, $ch3, 1.d(9), 1.d(9), 1.d(9))
+    };
+}
+/// Get random `SHIP_REGISTRY_ABC` index.
+macro_rules! rnd_registry_abc_index {
+    () => {(1.d(*SHIP_REGISTRY_ABC_LEN) - 1)};
 }
 
 impl Ship {
@@ -107,20 +122,25 @@ impl Ship {
         }
         self.name_is_autogen = false;
 
-        let xth_abc = || -> char {SHIP_REGISTRY_ABC.chars().nth((1.d(*SHIP_REGISTRY_ABC_LEN) - 1) as usize).unwrap()};
-        let rnd2 = |ch1:char, ch2:char| -> String {fmt3_(ch1, ch2, xth_abc())};
-        let rnd1 = |ch1:char| -> String {rnd2(ch1, xth_abc())};
+        let xth_abc = || -> char { SHIP_REGISTRY_ABC.chars().nth(rnd_registry_abc_index!() as usize).unwrap() };
+        let fmt2_ = |ch1:char, ch2:char| -> String { fmt_rnd3_!(ch1, ch2, xth_abc()) };
+        let fmt1_ = |ch1:char| -> String { fmt2_(ch1, xth_abc()) };
 
         let words: Vec<&str> = self.name.split_whitespace().collect();
         self.registry = match words.len() {
-            0 => fmt3_('U', 'N',  'K'),
-            1 => rnd1(words[0].chars().nth(0).unwrap()),
-            2 => rnd2(words[0].chars().nth(0).unwrap(), words[1].chars().nth(0).unwrap()),
-            _ => fmt3_(
+            0 => fmt_rnd3_!('U', 'N',  'K'),
+            1 => fmt1_(words[0].chars().nth(0).unwrap()),
+            2 => fmt2_(words[0].chars().nth(0).unwrap(), words[1].chars().nth(0).unwrap()),
+            _ => fmt_rnd3_!(
                 words[0].chars().nth(0).unwrap(),
                 words[1].chars().nth(0).unwrap(),
                 words[2].chars().nth(0).unwrap())
         }
+    }
+
+    /// Fix `self` by `amount`, if possible…
+    pub fn fix(&mut self, amount: f64) -> Result<(), StatError> {
+        self.hp.fix(amount)
     }
 }
 
@@ -143,12 +163,8 @@ lazy_static! {
 pub fn gen_random_ship_registry(ship_name: &str) -> String {
     // use ship name's first character as ID's first character.
     let ch1 = ship_name.chars().nth(0).unwrap();
+    let ch2: char = SHIP_REGISTRY_ABC.chars().nth(rnd_registry_abc_index!() as usize).unwrap();
+    let ch3 = SHIP_REGISTRY_ABC.chars().nth(rnd_registry_abc_index!() as usize).unwrap();
 
-    // randomize 2nd and 3rd character of the ID
-    let index2 = (1.d(*SHIP_REGISTRY_ABC_LEN) - 1) as usize;
-    let index3 = (1.d(*SHIP_REGISTRY_ABC_LEN) - 1) as usize;
-    let ch2: char = SHIP_REGISTRY_ABC.chars().nth(index2).unwrap();
-    let ch3 = SHIP_REGISTRY_ABC.chars().nth(index3).unwrap();
-
-    fmt3_(ch1, ch2, ch3)
+    fmt_rnd3_!(ch1, ch2, ch3)
 }
