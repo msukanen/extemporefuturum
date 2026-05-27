@@ -1,6 +1,6 @@
 //! Drydock operations!
 
-use crate::{error::StatError, ship::{Ship, size::ShipSize}};
+use crate::{dmg::{Damageable, Rebuildable}, error::StatError, ship::{Ship, size::ShipSize}};
 
 pub struct Drydock {
     pub max_ship_size: ShipSize,
@@ -21,7 +21,7 @@ impl Drydock {
     /// # Returns
     /// `Ok((time_multiplier, cost_multiplier))`.
     /// 
-    #[must_use = "May `Err`; `Ok` carries time and cost multiplier"]
+    #[must_use = "May `Err`; `Ok` carries both time and cost multipliers"]
     pub fn rebuild(&self, ship: &mut Ship) -> Result<(f64, f64), StatError> {
         let (time_m, cost_m) = {
             let gap = (ship.size as i32 - self.max_ship_size as i32).max(0);
@@ -37,7 +37,7 @@ impl Drydock {
             )
         };
         
-        ship.hp.set_value(f64::MAX)?;
-        Ok((time_m, cost_m))
+        let (rb_t, rb_c) = ship.rebuild()?;
+        Ok((time_m * rb_t, cost_m * rb_c))
     }
 }

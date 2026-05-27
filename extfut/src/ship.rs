@@ -8,7 +8,7 @@ use extfut_pm::{PartialXperienced, Xperienced};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use crate::{error::StatError, rank::Rank, ship::{hp::HP, size::ShipSize}, xp::XP};
+use crate::{dmg::{Damageable, Rebuildable}, error::StatError, rank::Rank, ship::{hp::HP, size::ShipSize}, xp::XP};
 
 pub mod drydock;
 pub mod hp;
@@ -137,11 +137,6 @@ impl Ship {
                 words[2].chars().nth(0).unwrap())
         }
     }
-
-    /// Fix `self` by `amount`, if possible…
-    pub fn fix(&mut self, amount: f64) -> Result<(), StatError> {
-        self.hp.fix(amount)
-    }
 }
 
 /// Generate random name for e.g. a [Ship].
@@ -150,7 +145,7 @@ pub fn gen_random_ship_name() -> String {
 }
 
 // const SHIP_REGISTRY_ABC: &'static str = "ABCDEFGHIJKLMNOPRSTUVWXYZ";
-const SHIP_REGISTRY_ABC: &'static str = "ADEHIJKLMNOPRSTUVYÄÖ";
+const SHIP_REGISTRY_ABC: &'static str = "ADEHIJKLMNOPRSTUVY";
 lazy_static! {
     static ref SHIP_REGISTRY_ABC_LEN: usize = SHIP_REGISTRY_ABC.len();
 }
@@ -167,4 +162,22 @@ pub fn gen_random_ship_registry(ship_name: &str) -> String {
     let ch3 = SHIP_REGISTRY_ABC.chars().nth(rnd_registry_abc_index!() as usize).unwrap();
 
     fmt_rnd3_!(ch1, ch2, ch3)
+}
+
+impl Damageable for Ship {
+    fn dmg(&mut self, amount: f64) -> Option<f64> {
+        // TODO subsystem dmg etc.
+        self.hp.dmg(amount)
+    }
+
+    fn fix(&mut self, amount: f64) -> Result<(), StatError> {
+        self.hp.fix(amount)
+    }
+}
+
+impl Rebuildable for Ship {
+    fn rebuild(&mut self) -> Result<(f64, f64), StatError> {
+        self.hp.set_value(f64::MAX)?;
+        Ok((1.0, 1.0))
+    }
 }

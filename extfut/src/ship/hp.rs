@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{consts::EPS, error::StatError};
+use crate::{consts::EPS, dmg::Damageable, error::StatError};
 
 /// Hit points.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -31,34 +31,6 @@ pub enum HPState {
 }
 
 impl HP {
-    /// Take dmg.
-    /// 
-    /// # Args
-    /// - `amount` of dmg taken.
-    /// 
-    /// # Returns
-    /// Boom (with overflow dmg)? Or no boom.
-    pub fn dmg(&mut self, amount: f64) -> Option<f64> {
-        let amount = amount.abs();
-        self.value -= amount;
-        if self.value <= 0.0 {
-            self.value.abs().into()
-        } else {
-            None
-        }
-    }
-
-    /// Fix dmg.
-    /// 
-    /// # Args
-    /// - `amount` of fix.
-    pub fn fix(&mut self, amount: f64) -> Result<(), StatError> {
-        if self.value < 0.0 { return Err(StatError::UtterlyDestroyed); }
-        let amount = amount.abs();
-        self.value = (self.value + amount).min(self.max);
-        Ok(())
-    }
-
     /// As e.g. UI-feedable tuple, with `self.value` zero-clamped.
     pub fn state(&self) -> (f64, f64, HPState) {
         let ratio = self.value / self.max;
@@ -108,6 +80,12 @@ impl From<f64> for HP {
     }
 }
 
+impl From<i32> for HP {
+    fn from(value: i32) -> Self {
+        Self::from(value as f64)
+    }
+}
+
 impl Display for HP {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:.2}/{:.2}", self.value.max(0.0), self.max)
@@ -126,9 +104,28 @@ impl PartialOrd for HP {
     }
 }
 
+impl Damageable for HP {
+    fn dmg(&mut self, amount: f64) -> Option<f64> {
+        let amount = amount.abs();
+        self.value -= amount;
+        if self.value <= 0.0 {
+            self.value.abs().into()
+        } else {
+            None
+        }
+    }
+
+    fn fix(&mut self, amount: f64) -> Result<(), StatError> {
+        if self.value < 0.0 { return Err(StatError::UtterlyDestroyed); }
+        let amount = amount.abs();
+        self.value = (self.value + amount).min(self.max);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod hp_tests {
-    use crate::ship::Ship;
+    use crate::{dmg::Damageable, ship::{Ship, hp::HPState}};
 
     #[test]
     fn hp_set_max_clamps_current() {
@@ -136,5 +133,26 @@ mod hp_tests {
         let curr_hp = s.hp;
         s.hp.set_max(curr_hp.value - 10.0).unwrap();
         assert!(s.hp < curr_hp, "{} should be smaller than {}", s.hp, curr_hp);
+    }
+
+    #[test]
+    fn hp_states() {
+        let mut s = Ship::default();
+        let max = s.hp.max();
+
+        assert!(matches!(s.hp.state(), (_,_,HPState::Stable)));
+        s.dmg(0.20 * max);
+        assert!(matches!(s.hp.state(), (_,_,HPState::Stable)));
+        s.dmg(0.01 * max);
+        assert!(matches!(s.hp.state(), (_,_,HPState::Damaged)));
+        
+        s.hp.set_value(f64::MAX).unwrap();
+        
+        s.dmg(0.799 * max);
+        assert!(matches!(s.hp.state(), (_,_,HPState::Damaged)));
+        s.dmg(0.001 * max);
+        assert!(matches!(s.hp.state(), (_,_,HPState::Critical)));
+        s.dmg(max);
+        assert!(matches!(s.hp.state(), (_,_,HPState::Wrecked)));
     }
 }
