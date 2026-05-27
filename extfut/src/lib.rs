@@ -1,4 +1,6 @@
 //! Extempore Futurum …
+
+pub mod consts;
 pub mod entity;
 pub mod error;
 pub mod ship;
