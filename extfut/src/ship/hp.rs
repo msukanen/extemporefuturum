@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::StatError;
+use crate::{consts::EPS, error::StatError};
 
 /// Hit points.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -13,6 +13,21 @@ pub struct HP {
     value: f64,
     /// Max value.
     max: f64,
+}
+
+const HP_CRIT: f64 = 0.2;
+const HP_STABLE: f64 = 0.8;
+
+/// Rough HP states.
+pub enum HPState {
+    /// HP a-ok.
+    Stable,
+    /// Clearly damaged.
+    Damaged,
+    /// HP critically low.
+    Critical,
+    /// Wrecked, dead, toast, scattered into the wind (or vacuum)…
+    Wrecked,
 }
 
 impl HP {
@@ -45,8 +60,14 @@ impl HP {
     }
 
     /// As e.g. UI-feedable tuple, with `self.value` zero-clamped.
-    pub fn state(&self) -> (f64, f64) {
-        (self.value.max(0.0), self.max)
+    pub fn state(&self) -> (f64, f64, HPState) {
+        let ratio = self.value / self.max;
+        let hp_state =
+            if self.value <= EPS { HPState::Wrecked }
+            else if ratio <= HP_CRIT + EPS { HPState::Critical }
+            else if ratio <= HP_STABLE - EPS { HPState::Damaged }
+            else { HPState::Stable };
+        (self.value.max(0.0), self.max, hp_state)
     }
 
     /// Get current value.
@@ -90,5 +111,30 @@ impl From<f64> for HP {
 impl Display for HP {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:.2}/{:.2}", self.value.max(0.0), self.max)
+    }
+}
+
+impl PartialEq for HP {
+    fn eq(&self, other: &Self) -> bool {
+        (self.value - other.value).abs() < 0.0001
+    }
+}
+
+impl PartialOrd for HP {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.value.partial_cmp(&other.value)
+    }
+}
+
+#[cfg(test)]
+mod hp_tests {
+    use crate::ship::Ship;
+
+    #[test]
+    fn hp_set_max_clamps_current() {
+        let mut s = Ship::default();
+        let curr_hp = s.hp;
+        s.hp.set_max(curr_hp.value - 10.0).unwrap();
+        assert!(s.hp < curr_hp, "{} should be smaller than {}", s.hp, curr_hp);
     }
 }
