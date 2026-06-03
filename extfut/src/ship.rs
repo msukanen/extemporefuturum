@@ -8,9 +8,10 @@ use extfut_pm::{PartialXperienced, Xperienced};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use crate::{dmg::{Damageable, Rebuildable}, error::StatError, rank::Rank, ship::{hp::HP, size::ShipSize}, xp::XP};
+use crate::{armor::Armor, designation::{Named, Registered}, dmg::{Damageable, Rebuildable}, error::StatError, rank::Rank, ship::{engine::Engine, hp::HP, size::ShipSize}, weapon::DamageModel, xp::XP};
 
 pub mod drydock;
+pub mod engine;
 pub mod hp;
 pub mod size;
 
@@ -66,6 +67,10 @@ pub struct Ship {
     next_xp: XP,
 
     hp: HP,
+    /// Primary armoring of the ship. Subsystems may have their own in addition.
+    armor: Armor,
+    /// Ship's engine(s).
+    engine: Vec<Engine>,
 }
 
 impl Default for Ship {
@@ -78,10 +83,12 @@ impl Default for Ship {
             name_is_autogen: true,
             registry,
             hp: size.default_hp(),
+            armor: Armor::default(size),
             size,
             rank: 0,
             xp: 0,
             next_xp: 0,
+            engine: vec![Engine::default_civilian(size)]
         }
     }
 }
@@ -98,23 +105,11 @@ macro_rules! rnd_registry_abc_index {
 }
 
 impl Ship {
-    /// Get the [Ship]'s name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Set the [Ship]'s name.
-    pub fn set_name(&mut self, ship_name: &str) {
-        self.name = ship_name.into();
-        self.new_registry();
-    }
-
-    /// Get the [Ship]'s registry ID.
-    pub fn registry(&self) -> &str {
-        &self.registry
-    }
-
     /// Set [Ship]'s registry ID.
+    /// 
+    /// [Ship]'s registration can be changed only once, and it is done when
+    /// assigning a proper (= non-default) name for the [Ship] with
+    /// [Ship::set_name].
     fn new_registry(&mut self) {
         // Refuse to change ID if ship is renamed multiple times.
         if !self.name_is_autogen {
@@ -165,13 +160,28 @@ pub fn gen_random_ship_registry(ship_name: &str) -> String {
 }
 
 impl Damageable for Ship {
-    fn dmg(&mut self, amount: f64) -> Option<f64> {
-        // TODO subsystem dmg etc.
-        self.hp.dmg(amount)
+    fn dmg(&mut self, dmg_model: DamageModel, primary: bool) -> Option<f64> {
+        let amount = match dmg_model {
+            DamageModel::HP { amount } => amount,
+            DamageModel::Kinetic { power, .. } => power,
+            DamageModel::Energy { power, .. } => power,
+        };
+        
+        // TODO see about secondary effects of the `dmg_model`.
+        
+        self.hp.dmg(DamageModel::HP { amount }, primary)
     }
 
     fn fix(&mut self, amount: f64) -> Result<(), StatError> {
         self.hp.fix(amount)
+    }
+
+    fn hp(&self) -> &HP {
+        &self.hp
+    }
+
+    fn hp_mut(&mut self) -> &mut HP {
+        &mut self.hp
     }
 }
 
@@ -179,5 +189,38 @@ impl Rebuildable for Ship {
     fn rebuild(&mut self) -> Result<(f64, f64), StatError> {
         self.hp.set_value(f64::MAX)?;
         Ok((1.0, 1.0))
+    }
+}
+
+impl Named for Ship {
+    /// Get the [Ship]'s name.
+    fn name<'a>(&'a self) -> &'a str {
+        &self.name
+    }
+
+    /// Set the [Ship]'s name.
+    /// 
+    /// This also assigns new registration for the ship, if/when possible.
+    fn set_name(&mut self, ship_name: &str) {
+        self.name = ship_name.into();
+        self.new_registry();
+    }
+}
+
+impl Registered for Ship {
+    /// Get the [Ship]'s registry ID.
+    fn registry<'a>(&'a self) -> &'a str {
+        &self.registry
+    }
+
+    /// Set the [Ship]'s registry ID.
+    /// 
+    /// Note that we *ignore* the given value here because [Ship] registry is
+    /// directly related to its *original* name and is set exactly once during
+    /// its lifetime.
+    /// 
+    /// See: [Ship::new_registry] and [Ship::set_name].
+    fn set_registry(&mut self, _: &str) {
+        self.new_registry();
     }
 }

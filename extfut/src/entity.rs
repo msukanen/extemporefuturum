@@ -1,12 +1,16 @@
+//! Entity — NPCs, Player, etc.
+//! 
 use extfut_pm::{PartialXperienced, Xperienced, XperiencedMut};
 use serde::{Deserialize, Serialize};
 
-use crate::{dmg::Damageable, error::StatError, rank::{Rank, Ranked}, ship::{Ship, hp::HP}, xp::XP};
+pub mod gender;
+
+use crate::{HP, designation::Named, dmg::Damageable, error::StatError, rank::{Rank, Ranked}, ship::Ship, weapon::DamageModel, xp::XP};
 
 /// Some entity - maybe a player, enemy, or an angry badger.
 #[derive(Debug, Deserialize, Serialize, Xperienced, PartialXperienced, XperiencedMut)]
 pub struct Entity {
-    pub name: String,
+    name: String,
     pub ship: Ship,
 
     rank: Rank,
@@ -37,12 +41,30 @@ impl Ranked for Entity {
 
 impl Damageable for Entity {
     // "Owie!"
-    fn dmg(&mut self, amount: f64) -> Option<f64> {
-        self.hp.dmg(amount)
+    fn dmg(&mut self, dmg_model: DamageModel, primary: bool) -> Option<f64> {
+        self.hp.dmg(dmg_model, primary)
     }
 
     // "Where's the bandages again?"
     fn fix(&mut self, amount: f64) -> Result<(), StatError> {
         self.hp.fix(amount)
+    }
+
+    fn hp(&self) -> &HP {
+        &self.hp
+    }
+
+    fn hp_mut(&mut self) -> &mut HP {
+        &mut self.hp
+    }
+}
+
+impl Named for Entity {
+    fn name<'a>(&'a self) -> &'a str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: &str) {
+        self.name = name.into();
     }
 }
