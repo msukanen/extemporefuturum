@@ -107,3 +107,18 @@ pub fn derive_xperienced_mut(input: TokenStream) -> TokenStream {
         }
     })
 }
+
+#[proc_macro_derive(Graded)]
+pub fn derive_graded(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let name = &input.ident;
+    let fields = get_struct_fields(&input);
+    let grade = req_field!(named fields, "grade");
+    TokenStream::from(quote! {
+        impl crate::grade::Graded for #name {
+            fn grade(&self) -> &crate::grade::Grade {
+                &self.#grade
+            }
+        }
+    })
+}
