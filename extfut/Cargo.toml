@@ -9,13 +9,13 @@ authors = [
 
 [lib]
 name = "extfut"
-crate-type = ["cdylib"]
+crate-type = ["lib", "cdylib"]
 
 [badges]
 maintenance = { status = "experimental" }
 
 [dependencies]
-dicebag = "0.3"
+dicebag = { git = "https://github.com/msukanen/dice.git" }
 env_logger = "0.11"
 godot = "0.4.5"
 lazy_static = "1.5"
