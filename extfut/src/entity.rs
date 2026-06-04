@@ -1,14 +1,14 @@
 //! Entity — NPCs, Player, etc.
 //! 
-use extfut_pm::{PartialXperienced, Xperienced, XperiencedMut};
+use extfut_pm::{Named, PartialXperienced, Xperienced, XperiencedMut};
 use serde::{Deserialize, Serialize};
 
 pub mod gender;
 
-use crate::{HP, designation::Named, dmg::Damageable, error::StatError, rank::{Rank, Ranked}, ship::Ship, weapon::DamageModel, xp::XP};
+use crate::{HP, dmg::Damageable, error::StatError, rank::{Rank, Ranked}, ship::Ship, weapon::DamageModel, xp::XP};
 
 /// Some entity - maybe a player, enemy, or an angry badger.
-#[derive(Debug, Deserialize, Serialize, Xperienced, PartialXperienced, XperiencedMut)]
+#[derive(Debug, Deserialize, Serialize, Xperienced, PartialXperienced, XperiencedMut, Named)]
 pub struct Entity {
     name: String,
     pub ship: Ship,
@@ -56,15 +56,5 @@ impl Damageable for Entity {
 
     fn hp_mut(&mut self) -> &mut HP {
         &mut self.hp
-    }
-}
-
-impl Named for Entity {
-    fn name<'a>(&'a self) -> &'a str {
-        &self.name
-    }
-
-    fn set_name(&mut self, name: &str) {
-        self.name = name.into();
     }
 }

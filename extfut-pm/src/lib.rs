@@ -108,6 +108,9 @@ pub fn derive_xperienced_mut(input: TokenStream) -> TokenStream {
     })
 }
 
+///
+/// Derive [Graded] trait.
+/// 
 #[proc_macro_derive(Graded)]
 pub fn derive_graded(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -118,6 +121,28 @@ pub fn derive_graded(input: TokenStream) -> TokenStream {
         impl crate::grade::Graded for #name {
             fn grade(&self) -> &crate::grade::Grade {
                 &self.#grade
+            }
+        }
+    })
+}
+
+///
+/// Derive [Named] trait.
+/// 
+#[proc_macro_derive(Named)]
+pub fn derive_named(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let name = &input.ident;
+    let fields = get_struct_fields(&input);
+    let name_f = req_field!(named fields, "name");
+    TokenStream::from(quote! {
+        impl crate::designation::Named for #name {
+            fn name(&self) -> &str {
+                &self.#name_f
+            }
+
+            fn set_name(&mut self, name: &str) {
+                self.#name_f = name.into()
             }
         }
     })
