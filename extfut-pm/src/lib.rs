@@ -12,7 +12,7 @@ macro_rules! req_field {
             .expect(&format!("No '{}' field found in #name", $field))
     };
 
-    ($data:ident, $field:literal) => {
+    (data $data:ident, $field:literal) => {
         $data.fields.iter().find(|f| {
             f.ident.as_ref().map_or(false, |i| i == $field)
         })  .map(|f| f.ident.as_ref().unwrap())
@@ -27,7 +27,7 @@ macro_rules! maybe_field {
         })  .map(|f| f.ident.as_ref().unwrap())
     };
 
-    ($data:ident, $field:literal) => {
+    (data $data:ident, $field:literal) => {
         $data.fields.iter().find(|f| {
             f.ident.as_ref().map_or(false, |i| i == $field)
         })  .map(|f| f.ident.as_ref().unwrap())
@@ -141,8 +141,32 @@ pub fn derive_named(input: TokenStream) -> TokenStream {
                 &self.#name_f
             }
 
-            fn set_name(&mut self, name: &str) {
-                self.#name_f = name.into()
+            fn set_name(&mut self, name: &str) -> &mut Self {
+                self.#name_f = name.into();
+                self
+            }
+        }
+    })
+}
+
+///
+/// Derive [Registered] trait.
+/// 
+#[proc_macro_derive(Registered)]
+pub fn derive_registered(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let name = &input.ident;
+    let fields = get_struct_fields(&input);
+    let id = req_field!(named fields, "id");
+    TokenStream::from(quote! {
+        impl crate::designation::Registered for #name {
+            fn id<'a>(&'a self) -> &'a str {
+                &self.#id
+            }
+
+            fn set_id(&mut self, id: &str) -> &mut Self {
+                self.#id = id.into();
+                self
             }
         }
     })
