@@ -2,8 +2,11 @@
 
 pub mod sector;
 
-use sector::Sector;
+use serde::{Deserialize, Serialize};
 
-pub trait Where {
-    fn sector(&self) -> &Sector;
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+pub struct Coordinate {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
 }
