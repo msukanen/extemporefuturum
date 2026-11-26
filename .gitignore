@@ -2,6 +2,7 @@
 target
 debug
 *.lock
+!Cargo.lock
 *.so
 *.dll
 *.exe
