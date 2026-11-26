@@ -7,9 +7,10 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 parse = "0.1.2"
-proc-macro2 = "1.0.106"
-quote = "1.0.45"
-syn = "2.0.117"
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = "3.0.10"
+mshc = "0.1.14"
 
 [lib]
 proc-macro = true

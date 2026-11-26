@@ -1,14 +1,24 @@
 //! Extempore Futurum …
 
-pub mod armor;
-pub mod consts;
-pub mod designation;
-pub mod dmg;
-pub mod entity;
-pub mod error;
-pub mod grade;
-pub mod location;
-pub mod rank;
-pub mod ship; pub use ship::hp::HP;
-pub mod weapon;
-pub mod xp;
+use godot::prelude::*;
+
+struct ExtemporeFuturum;
+
+#[gdextension]
+unsafe impl ExtensionLibrary for ExtemporeFuturum {}
+
+/// Smoke-test class: proves that Godot can see the Rust side.
+#[derive(GodotClass)]
+#[class(init, base=Node)]
+pub struct ExtfutProbe {
+    base: Base<Node>,
+}
+
+#[godot_api]
+impl ExtfutProbe {
+    /// Version of the loaded `extfut` library.
+    #[func]
+    fn version() -> GString {
+        env!("CARGO_PKG_VERSION").into()
+    }
+}

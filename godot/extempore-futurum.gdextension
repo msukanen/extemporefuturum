@@ -1,0 +1,16 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.6
+reloadable = true
+
+[libraries]
+linux.debug.x86_64 =     "res://bin/libextfut.so"
+linux.release.x86_64 =   "res://bin/libextfut.so"
+windows.debug.x86_64 =   "res://bin/extfut.dll"
+windows.release.x86_64 = "res://bin/extfut.dll"
+macos.debug =            "res://bin/libextfut.dylib"
+macos.release =          "res://bin/libextfut.dylib"
+macos.debug.arm64 =      "res://bin/libextfut.dylib"
+macos.release.arm64 =    "res://bin/libextfut.dylib"
+android.arm64-v8a =      "res://bin/aarch64/libextfut.so"
+android.arm64 =          "res://bin/aarch64/libextfut.so"
