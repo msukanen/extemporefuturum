@@ -2,8 +2,10 @@
 
 use godot::prelude::*;
 
+mod cutaway;
 pub mod item;
 pub mod map;
+pub mod player;
 pub mod rng;
 mod view;
 

@@ -1,4 +1,4 @@
-//! Godot node that draws a generated [Map] for looking at.
+//! Godot node that draws a generated [Map] with a [Player] roaming it.
 
 use std::collections::BTreeMap;
 
@@ -7,17 +7,20 @@ use godot::classes::camera_3d::ProjectionType;
 use godot::classes::environment::{AmbientSource, BgMode};
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
-    BoxMesh, Camera3D, CanvasLayer, DirectionalLight3D, Environment, INode3D, Input, InputEvent,
-    InputEventKey, InputEventMouseButton, Label, MultiMesh, MultiMeshInstance3D, Node3D,
-    StandardMaterial3D, WorldEnvironment,
+    BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, DirectionalLight3D, Environment, INode3D, Input,
+    InputEvent, InputEventKey, InputEventMouseButton, Label, Material, MeshInstance3D, MultiMesh,
+    MultiMeshInstance3D, Node3D, ShaderMaterial, StandardMaterial3D, WorldEnvironment,
 };
 use godot::global::{Key, MouseButton};
+use godot::obj::Inherits;
 use godot::prelude::*;
 
+use crate::cutaway;
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, RiverParams, Tile, TilePos,
 };
+use crate::player::{PLAYER_RADIUS, Player};
 use crate::rng::mix;
 
 /// Downward tilt of the camera, in degrees. The camera never rotates.
@@ -43,8 +46,18 @@ const SPECKS_PER_TILE: u32 = 3;
 const DUST_HEIGHT: f32 = 3.0;
 /// Furthest the camera is shaken, in world units.
 const SHAKE: f32 = 0.35;
+/// Height of the visible area when going back to following the player.
+const PLAY_ZOOM: f32 = 20.0;
+/// Height of the player's figure, lower than the walls.
+const PLAYER_HEIGHT: f32 = 1.1;
+/// How far a swimmer's figure sinks below the floor.
+const SWIM_SINK: f32 = 0.85;
+/// How far around the player is kept in sight to begin with, and at most.
+const REVEAL_RADIUS: f32 = 2.5;
+const MAX_REVEAL_RADIUS: f32 = 6.0;
 
-/// Shows one map. One tile is one unit; map `x`/`y` run along world X/Z.
+/// Shows one map and the player on it. One tile is one unit; map `x`/`y` run
+/// along world X/Z.
 #[derive(GodotClass)]
 #[class(base=Node3D)]
 pub struct MapView {
@@ -86,9 +99,20 @@ pub struct MapView {
     /// Whether collapses may cut places off until dug through.
     #[export]
     may_cut_off: bool,
+    /// How far around the player walls are cut away to keep things in sight;
+    /// zero turns that off.
+    #[export]
+    reveal_radius: f32,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
+    player: Option<Player>,
+    /// The player's figure.
+    avatar: Option<Gd<MeshInstance3D>>,
+    /// What the walls are made of, so that they can be seen through.
+    wall_material: Option<Gd<ShaderMaterial>>,
+    /// Whether the camera stays on the player.
+    following: bool,
     warning: Option<Warning>,
     /// Running time, which drives the warning's animation.
     clock: f64,
@@ -130,7 +154,12 @@ impl INode3D for MapView {
             collapse_depth: defaults.collapses.depth,
             rubble_effort: defaults.collapses.effort,
             may_cut_off: defaults.collapses.may_cut_off,
+            reveal_radius: REVEAL_RADIUS,
             map: None,
+            player: None,
+            avatar: None,
+            wall_material: None,
+            following: true,
             warning: None,
             clock: 0.0,
             leftover_ms: 0.0,
@@ -141,7 +170,7 @@ impl INode3D for MapView {
             label: None,
             bounds: (TilePos::new(0, 0), TilePos::new(0, 0)),
             focus: Vector3::ZERO,
-            zoom: 40.0,
+            zoom: PLAY_ZOOM,
             base,
         }
     }
@@ -150,22 +179,34 @@ impl INode3D for MapView {
         self.add_lighting();
         self.add_camera();
         self.add_label();
+        self.add_avatar();
+        self.wall_material =
+            Some(cutaway::material(Color::from_rgb(0.34, 0.31, 0.30), CAMERA_PITCH));
         self.show_seed(self.seed);
     }
 
     fn process(&mut self, delta: f64) {
         let input = Input::singleton();
-        let held = |a: Key, b: Key| input.is_key_pressed(a) || input.is_key_pressed(b);
         let axis = |negative: bool, positive: bool| {
             f32::from(u8::from(positive)) - f32::from(u8::from(negative))
         };
-        let x = axis(held(Key::A, Key::LEFT), held(Key::D, Key::RIGHT));
-        let z = axis(held(Key::W, Key::UP), held(Key::S, Key::DOWN));
+        // Walking goes by where the keys are, whatever the keyboard layout.
+        let walking = |key: Key| input.is_physical_key_pressed(key);
+        let x = axis(walking(Key::A), walking(Key::D));
+        let z = axis(walking(Key::W), walking(Key::S));
+        if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
+            player.walk(map, x, z, delta as f32);
+        }
+        let x = axis(input.is_key_pressed(Key::LEFT), input.is_key_pressed(Key::RIGHT));
+        let z = axis(input.is_key_pressed(Key::UP), input.is_key_pressed(Key::DOWN));
         if x != 0.0 || z != 0.0 {
+            // Panning lets go of the player.
+            self.following = false;
             self.focus += Vector3::new(x, 0.0, z) * (self.zoom * delta as f32);
-            self.place_camera();
         }
         self.pass_time(delta);
+        self.place_avatar();
+        self.place_camera();
     }
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
@@ -176,6 +217,9 @@ impl INode3D for MapView {
                         Key::SPACE => self.show_seed(self.seed.wrapping_add(1)),
                         Key::BACKSPACE => self.show_seed(self.seed.wrapping_sub(1)),
                         Key::F => self.fit_view(),
+                        Key::P => self.follow_player(),
+                        Key::J => self.set_reveal(self.reveal_radius - 0.5),
+                        Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
                         Key::Q => self.adjust_twist(-10, 0),
                         Key::E => self.adjust_twist(10, 0),
@@ -206,14 +250,14 @@ impl INode3D for MapView {
             }
             Err(other) => other,
         };
-        if let Ok(button) = event.try_cast::<InputEventMouseButton>() {
-            if button.is_pressed() {
-                match button.get_button_index() {
-                    MouseButton::LEFT => self.dig_under(button.get_position()),
-                    MouseButton::WHEEL_UP => self.scale_zoom(1.0 / 1.15),
-                    MouseButton::WHEEL_DOWN => self.scale_zoom(1.15),
-                    _ => {}
-                }
+        if let Ok(button) = event.try_cast::<InputEventMouseButton>()
+            && button.is_pressed()
+        {
+            match button.get_button_index() {
+                MouseButton::LEFT => self.dig_under(button.get_position()),
+                MouseButton::WHEEL_UP => self.scale_zoom(1.0 / 1.15),
+                MouseButton::WHEEL_DOWN => self.scale_zoom(1.15),
+                _ => {}
             }
         }
     }
@@ -221,12 +265,50 @@ impl INode3D for MapView {
 
 #[godot_api]
 impl MapView {
-    /// Generates and shows the map for `seed`, fitted to the screen.
+    /// Generates and shows the map for `seed`, with the player at its way in.
+    /// A view of the whole map is fitted to the new one.
     #[func]
     pub fn show_seed(&mut self, seed: i64) {
         self.seed = seed;
+        self.player = None;
         self.rebuild();
-        self.fit_view();
+        if self.following {
+            self.place_camera();
+        } else {
+            self.fit_view();
+        }
+    }
+
+    /// Changes how far around the player walls are cut away, clamped to
+    /// 0 (not at all) to [MAX_REVEAL_RADIUS].
+    #[func]
+    pub fn set_reveal(&mut self, radius: f32) {
+        self.reveal_radius = radius.clamp(0.0, MAX_REVEAL_RADIUS);
+        self.place_avatar();
+        self.draw(); // for the help text
+    }
+
+    /// Where the player is, in tiles.
+    #[func]
+    pub fn player_position(&self) -> Vector2 {
+        self.player.map_or(Vector2::ZERO, |player| {
+            let (x, y) = player.position();
+            Vector2::new(x, y)
+        })
+    }
+
+    /// Moves the player to the middle of tile `x`, `y`. False, leaving them
+    /// where they were, if it cannot be stood on.
+    #[func]
+    pub fn place_player(&mut self, x: i32, y: i32) -> bool {
+        let pos = TilePos::new(x, y);
+        let open = self.map.as_ref().is_some_and(|map| map.is_passable(pos));
+        if open {
+            self.player = Some(Player::at(pos));
+            self.place_avatar();
+            self.place_camera();
+        }
+        open
     }
 
     /// Changes how twisty the corridors are and redraws the same map, keeping
@@ -414,6 +496,16 @@ impl MapView {
                 godot_print!("Water floods {} tiles.", happened.water.len());
                 self.bounds = map.bounds();
             }
+            if let Some(player) = self.player.as_mut() {
+                // No harm comes of either yet.
+                if happened.rocks.iter().any(|&pos| player.overlaps(pos)) {
+                    godot_print!("The rocks catch you!");
+                }
+                if happened.water.iter().any(|&pos| player.overlaps(pos)) {
+                    godot_print!("The water catches you!");
+                }
+                player.get_clear(map);
+            }
             self.draw();
             self.show_warning();
         }
@@ -552,7 +644,8 @@ impl MapView {
         self.place_camera();
     }
 
-    /// Digs the rubble seen at a point on the screen.
+    /// Digs the rubble seen at a point on the screen, if the player can reach
+    /// it.
     fn dig_under(&mut self, screen: Vector2) {
         let Some(camera) = self.camera.as_ref() else {
             return;
@@ -573,7 +666,11 @@ impl MapView {
                 (height <= self.heap_height(left)).then_some(pos)
             });
         if let Some(pos) = hit {
-            self.dig(pos.x, pos.y);
+            if self.player.is_some_and(|player| player.can_reach(pos)) {
+                self.dig(pos.x, pos.y);
+            } else {
+                godot_print!("That rubble is out of reach.");
+            }
         }
     }
 
@@ -597,11 +694,15 @@ impl MapView {
         );
     }
 
-    /// Generates the map afresh and draws it.
+    /// Generates the map afresh and draws it. The player stays put if the spot
+    /// is still open, and otherwise goes back to the way in.
     fn rebuild(&mut self) {
         let map = Map::generate(self.seed as u64, &self.params());
         self.bounds = map.bounds();
+        let staying = self.player.filter(|player| player.fits(&map));
+        self.player = Some(staying.unwrap_or_else(|| Player::spawn(&map)));
         self.map = Some(map);
+        self.place_avatar();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -638,14 +739,19 @@ impl MapView {
             let y = -WATER_DROP - WATER_DEPTH / 2.0;
             holder.add_child(&batch(&tiles, WATER_DEPTH, y, color));
         }
-        // Walls reach down as far as the floor, so no gap shows beside water.
         let walls: Vec<TilePos> = map.walls().into_iter().collect();
-        holder.add_child(&batch(
-            &walls,
-            WALL_HEIGHT + FLOOR_DEPTH,
-            (WALL_HEIGHT - FLOOR_DEPTH) / 2.0,
-            Color::from_rgb(0.34, 0.31, 0.30),
-        ));
+        // Footings reach down as far as the floor, so no gap shows beside
+        // water, and mark where a wall stands once it is cut away.
+        let mut footing = StandardMaterial3D::new_gd();
+        footing.set_albedo(Color::from_rgb(0.24, 0.22, 0.21));
+        // The wall above would otherwise leave them pitch dark.
+        footing.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+        let size = Vector3::new(1.0, FLOOR_DEPTH, 1.0);
+        holder.add_child(&instances(&walls, size, -FLOOR_DEPTH / 2.0, &footing));
+        if let Some(material) = self.wall_material.as_ref() {
+            let size = Vector3::new(1.0, WALL_HEIGHT, 1.0);
+            holder.add_child(&instances(&walls, size, WALL_HEIGHT / 2.0, material));
+        }
         // One batch for each stage of digging.
         let mut heaps: BTreeMap<u32, Vec<TilePos>> = BTreeMap::new();
         for (pos, left) in map.rubble_tiles() {
@@ -663,17 +769,20 @@ impl MapView {
             label.set_text(&format!(
                 "Seed {}   locations {}   corridors {}\n\
                  Space / Backspace: next / previous seed\n\
-                 WASD or arrows: pan   wheel: zoom   F: fit   Tab: hide help\n\
+                 WASD: walk   P: follow the player   Tab: hide help\n\
+                 Arrows: pan   wheel: zoom   F: fit the whole map\n\
+                 J / K: see-through radius {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
                  V: river {}   N / M: river width {}\n\
                  G / H: collapses asked {}   B: may cut off: {}\n\
-                 Left click: dig rubble ({} tiles left)\n\
+                 Left click: dig rubble within reach ({} tiles left)\n\
                  X: collapse near pointer, with warning   Y: sprung trap\n\
                  U: river bursts in, with warning",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
+                self.reveal_radius,
                 self.twist_noise,
                 self.twisting_percent,
                 self.pocket_percent,
@@ -687,8 +796,16 @@ impl MapView {
         self.map = Some(map);
     }
 
+    /// Goes back to keeping the player in the middle of a close view.
+    fn follow_player(&mut self) {
+        self.following = true;
+        self.zoom = PLAY_ZOOM;
+        self.place_camera();
+    }
+
     /// Centres on the map and zooms until all of it is visible.
     fn fit_view(&mut self) {
+        self.following = false;
         let (min, max) = self.bounds;
         let width = (max.x - min.x + 1) as f32;
         let depth = (max.y - min.y + 1) as f32;
@@ -730,7 +847,31 @@ impl MapView {
         self.place_camera();
     }
 
+    /// Puts the player's figure where the player is, low in the water when
+    /// wading or swimming, and keeps it in sight.
+    fn place_avatar(&mut self) {
+        let (Some(player), Some(map)) = (self.player, self.map.as_ref()) else {
+            return;
+        };
+        let sink = match map.cover(player.tile()) {
+            Some(Cover::Deep) => SWIM_SINK,
+            Some(Cover::Shallow) => WATER_DROP,
+            Some(Cover::Wet) | None => 0.0,
+        };
+        let (x, y) = player.position();
+        if let Some(avatar) = self.avatar.as_mut() {
+            avatar.set_position(Vector3::new(x, PLAYER_HEIGHT / 2.0 - sink, y));
+        }
+        if let Some(material) = self.wall_material.as_mut() {
+            cutaway::reveal(material, Vector3::new(x, 0.0, y), self.reveal_radius);
+        }
+    }
+
     fn place_camera(&mut self) {
+        if let (true, Some(player)) = (self.following, self.player) {
+            let (x, y) = player.position();
+            self.focus = Vector3::new(x, 0.0, y);
+        }
         let pitch = CAMERA_PITCH.to_radians();
         let back = Vector3::new(0.0, pitch.sin(), pitch.cos()) * CAMERA_DISTANCE;
         let position = self.focus + back + self.shake;
@@ -749,6 +890,21 @@ impl MapView {
         self.base_mut().add_child(&camera);
         camera.make_current();
         self.camera = Some(camera);
+    }
+
+    fn add_avatar(&mut self) {
+        let mut material = StandardMaterial3D::new_gd();
+        material.set_albedo(Color::from_rgb(0.95, 0.85, 0.15));
+        // A wall that is cut away from sight still casts its shadow.
+        material.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+        let mut mesh = CapsuleMesh::new_gd();
+        mesh.set_radius(PLAYER_RADIUS);
+        mesh.set_height(PLAYER_HEIGHT);
+        mesh.set_material(&material);
+        let mut avatar = MeshInstance3D::new_alloc();
+        avatar.set_mesh(&mesh);
+        self.base_mut().add_child(&avatar);
+        self.avatar = Some(avatar);
     }
 
     fn add_lighting(&mut self) {
@@ -810,15 +966,15 @@ fn batch(tiles: &[TilePos], height: f32, y: f32, color: Color) -> Gd<MultiMeshIn
 
 /// A box of the given size and material for each listed tile, centred at height
 /// `y`.
-fn instances(
+fn instances<M: Inherits<Material>>(
     tiles: &[TilePos],
     size: Vector3,
     y: f32,
-    material: &Gd<StandardMaterial3D>,
+    material: &Gd<M>,
 ) -> Gd<MultiMeshInstance3D> {
     let mut mesh = BoxMesh::new_gd();
     mesh.set_size(size);
-    mesh.set_material(material);
+    mesh.set_material(&material.clone().upcast::<Material>());
 
     let mut multimesh = MultiMesh::new_gd();
     multimesh.set_transform_format(TransformFormat::TRANSFORM_3D);

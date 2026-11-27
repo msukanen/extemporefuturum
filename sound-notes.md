@@ -17,7 +17,7 @@ yet.
 | Trickling grit and pebbles | Same, from the danger zone | `Threat::tiles()` | built |
 | Rockfall crash | Rocks land | `rocks` tiles returned by `Map::tick()` | built |
 | Trap springing | A trap is set off, just before the fall | a threat with `warning_ms()` of 0 | built |
-| Hit by falling rocks | Someone stands where rocks land | `Map::tick()` against positions | planned |
+| Hit by falling rocks | Someone stands where rocks land | `Map::tick()` against `Player::overlaps()` | built |
 
 ## Digging and finds
 
@@ -38,16 +38,18 @@ yet.
 | Distant roar, growing louder | A river has given warning | `Map::river_threats()`; urgency from `remaining_ms()` / `warning_ms()` | built |
 | Water seeping and gurgling | Same, from the danger zone | `RiverThreat::tiles()` | built |
 | River bursting in | The water arrives | `water` tiles returned by `Map::tick()` | built |
-| Swept up by the flood | Someone stands where water arrives | the same tiles against positions | planned |
-| Wading splashes | Moving in shallow water | `Cover::Shallow` | planned |
-| Swimming strokes | Moving in deep water | `Cover::Deep` | planned |
+| Swept up by the flood | Someone stands where water arrives | the same tiles against `Player::overlaps()` | built |
+| Wading splashes | Moving in shallow water | `Cover::Shallow` at `Player::tile()` | built |
+| Swimming strokes | Moving in deep water | `Cover::Deep` at `Player::tile()` | built |
 | Struggling and gasping | Poor swimmer, or running out of stamina | swimming skill, stamina | planned |
 
 ## The player and others
 
 | Sound | When | Hook | Status |
 |---|---|---|---|
-| Footsteps per surface | Location floor, corridor, wet floor, rubble | `Map::tile()`, `Map::cover()` | planned |
+| Footsteps per surface | Location floor, corridor, wet floor | `Map::tile()`, `Map::cover()` at `Player::tile()` while moving | built |
+| Bumping into things | Walking into a wall or rubble | `Player::walk()` | suggested |
+| Out of reach | Trying to dig too far away | `Player::can_reach()` | suggested |
 | Slip on wet floor | Moving or fighting on it | `Cover::Wet` | suggested |
 | Heavy breathing | Stamina low | stamina | suggested |
 | Recovered | Stamina full again | stamina | suggested |
