@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use extfut::map::{Cover, Map, MapParams, RiverParams, TilePos};
+use extfut::map::{
+    CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, Map, MapParams, RiverParams, TilePos,
+};
 
 fn with_river(width: i32, wet_margin: i32) -> MapParams {
     MapParams {
@@ -146,6 +148,70 @@ fn a_river_can_burst_in_later_and_rivers_add_up() {
     let both = water(&map);
     assert!(both.is_superset(&first) && both.len() > first.len());
     assert!(all_joined(&map));
+}
+
+#[test]
+fn a_warned_river_waits_before_breaking_in() {
+    for seed in 0..20 {
+        let mut map = Map::generate(seed, &MapParams::default());
+        let mut at_once = map.clone();
+        at_once.add_river(seed, &RiverParams::default());
+
+        let zone: HashSet<TilePos> = map
+            .threaten_river(seed, &RiverParams::default(), DEFAULT_FLOOD_WARNING_MS)
+            .expect("somewhere to flow")
+            .tiles()
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(zone, water(&at_once), "seed {seed}");
+        assert!(map.tick(DEFAULT_FLOOD_WARNING_MS - 1).is_empty());
+        assert_eq!(map.river_threats()[0].remaining_ms(), 1);
+        assert_eq!(map.covers().count(), 0);
+
+        let arrived = map.tick(1);
+        assert_eq!(arrived.water.iter().copied().collect::<HashSet<_>>(), zone);
+        assert!(arrived.rocks.is_empty());
+        assert_eq!(map, at_once, "seed {seed}");
+        assert!(map.tick(u32::MAX).is_empty());
+    }
+}
+
+#[test]
+fn only_newly_flooded_tiles_are_reported() {
+    let mut map = Map::generate(6, &MapParams::default());
+    let params = RiverParams::default();
+    map.add_river(1, &params);
+    let first = water(&map);
+    assert!(map.threaten_river(1, &params, 100).is_none(), "already flooded");
+
+    let zone = map.threaten_river(2, &params, 0).expect("new ground").tiles().to_vec();
+    assert!(zone.iter().all(|p| !first.contains(p)));
+    let arrived: HashSet<TilePos> = map.tick(0).water.into_iter().collect();
+    assert_eq!(arrived, zone.into_iter().collect());
+    assert!(all_joined(&map));
+}
+
+#[test]
+fn rocks_never_land_in_a_river_that_arrives_first_or_together() {
+    for seed in 0..30 {
+        for (river_ms, rocks_ms) in [(100, 100), (50, 100)] {
+            let mut map = Map::generate(seed, &MapParams::default());
+            map.threaten_river(seed, &RiverParams { width: 12, ..Default::default() }, river_ms);
+            for call in 0..6 {
+                map.threaten_collapse(call, &CollapseParams::default(), None, rocks_ms);
+            }
+            for _ in 0..2 {
+                for pos in map.tick(50).rocks {
+                    assert!(!map.cover(pos).is_some_and(|c| c.is_water()), "seed {seed}");
+                }
+            }
+            assert!(
+                map.rubble_tiles()
+                    .all(|(p, _)| !map.cover(p).is_some_and(|c| c.is_water()))
+            );
+        }
+    }
 }
 
 #[test]

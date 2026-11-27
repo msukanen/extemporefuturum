@@ -14,6 +14,9 @@ use crate::rng::{Rng, mix};
 pub const MAX_RIVER_WIDTH: i32 = 12;
 /// Furthest [RiverParams::wet_margin] can reach.
 pub const MAX_WET_MARGIN: i32 = 6;
+/// A fair warning before a river breaks in, in milliseconds. It is longer than
+/// for a collapse, as there is more ground to get clear of.
+pub const DEFAULT_FLOOD_WARNING_MS: u32 = 6000;
 
 /// How far beyond the map a river starts and ends.
 const OVERSHOOT: i32 = 3;
@@ -54,6 +57,33 @@ pub struct RiverParams {
 impl Default for RiverParams {
     fn default() -> Self {
         Self { chance_percent: 0, width: 4, wet_margin: 2 }
+    }
+}
+
+/// A river that has given warning but not yet broken in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiverThreat {
+    pub(super) seed: u64,
+    pub(super) params: RiverParams,
+    pub(super) tiles: Vec<TilePos>,
+    pub(super) warning_ms: u32,
+    pub(super) remaining_ms: u32,
+}
+
+impl RiverThreat {
+    /// The danger zone: dry tiles that are going to be under water.
+    pub fn tiles(&self) -> &[TilePos] {
+        &self.tiles
+    }
+
+    /// How long the warning was to begin with, in milliseconds.
+    pub fn warning_ms(&self) -> u32 {
+        self.warning_ms
+    }
+
+    /// Time left before the water arrives, in milliseconds.
+    pub fn remaining_ms(&self) -> u32 {
+        self.remaining_ms
     }
 }
 

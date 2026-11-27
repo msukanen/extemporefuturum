@@ -3,18 +3,24 @@
 //! This module is plain Rust with no Godot types, so it can be tested without
 //! the engine. A seed and [MapParams] always produce the same [Map].
 
+mod collapse;
 mod corridor;
+mod grid;
 mod river;
 mod shape;
 mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-pub use river::{Cover, MAX_RIVER_WIDTH, MAX_WET_MARGIN, RiverParams};
+pub use collapse::{CollapseParams, DEFAULT_WARNING_MS, MAX_COLLAPSE_DEPTH, Threat};
+pub use river::{
+    Cover, DEFAULT_FLOOD_WARNING_MS, MAX_RIVER_WIDTH, MAX_WET_MARGIN, RiverParams, RiverThreat,
+};
 pub use shape::Shape;
 
 use crate::rng::{Rng, mix};
 use corridor::{StepCost, detours, erase_loops, route};
+use grid::Grid;
 use trim::trim;
 
 /// Most locations a single map can hold.
@@ -32,6 +38,8 @@ pub const MAX_TWIST_NOISE: u32 = 160;
 pub const DETOUR_THRESHOLD: u32 = 100;
 /// Gives the river its own random stream, so that it leaves the base map alone.
 const RIVER_STREAM: u64 = 0x5249_5645_5200_0001;
+/// Likewise for collapses.
+const COLLAPSE_STREAM: u64 = 0x5255_4242_4c45_0001;
 
 /// A grid position. In the 3D view `y` runs along the Z axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -125,6 +133,32 @@ pub struct MapParams {
     pub pocket_percent: u32,
     /// The underground river, absent by default.
     pub river: RiverParams,
+    /// Rubble blocking parts of the map, none by default.
+    pub collapses: CollapseParams,
+}
+
+/// What came about during a [Map::tick].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Happenings {
+    /// Tiles on which rocks just fell.
+    pub rocks: Vec<TilePos>,
+    /// Tiles that just went under water.
+    pub water: Vec<TilePos>,
+}
+
+impl Happenings {
+    pub fn is_empty(&self) -> bool {
+        self.rocks.is_empty() && self.water.is_empty()
+    }
+}
+
+/// What a bout of digging did to a tile of rubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dig {
+    /// The tile is open now.
+    Cleared,
+    /// Rubble remains, needing this much more effort.
+    Remaining(u32),
 }
 
 impl Default for MapParams {
@@ -137,6 +171,7 @@ impl Default for MapParams {
             corridor_width: 2,
             pocket_percent: 0,
             river: RiverParams::default(),
+            collapses: CollapseParams::default(),
         }
     }
 }
@@ -147,6 +182,13 @@ pub struct Map {
     links: Vec<Link>,
     tiles: BTreeMap<TilePos, Tile>,
     covers: BTreeMap<TilePos, Cover>,
+    /// Effort still needed to clear each tile of rubble.
+    rubble: BTreeMap<TilePos, u32>,
+    /// Collapses that have given warning and are yet to fall.
+    threats: Vec<Threat>,
+    /// Rivers that have given warning and are yet to break in.
+    river_threats: Vec<RiverThreat>,
+    corridor_width: i32,
 }
 
 impl Map {
@@ -156,21 +198,196 @@ impl Map {
         let locations = place_locations(&mut rng, count);
         let links = plan_links(&mut rng, &locations, params);
         let tiles = carve(seed, &locations, &links, params);
-        let mut map = Self { locations, links, tiles, covers: BTreeMap::new() };
+        let mut map = Self {
+            locations,
+            links,
+            tiles,
+            covers: BTreeMap::new(),
+            rubble: BTreeMap::new(),
+            threats: Vec::new(),
+            river_threats: Vec::new(),
+            corridor_width: params.corridor_width.max(1),
+        };
 
+        // Layers go on in this order: collapses respect where the water is.
         let river_seed = mix(seed ^ RIVER_STREAM);
         if Rng::new(river_seed).chance(params.river.chance_percent) {
             map.add_river(mix(river_seed), &params.river);
         }
+        map.add_collapses(mix(seed ^ COLLAPSE_STREAM), &params.collapses);
         map
     }
 
-    /// Lets a river break in, whatever [RiverParams::chance_percent] says. This
-    /// works on a map already in play, and rivers add up.
+    /// Brings down up to `params.count` collapses at once, without warning, and
+    /// returns how many found a spot. Meant for setting a map up; for a map in
+    /// play use [Map::threaten_collapse].
+    pub fn add_collapses(&mut self, seed: u64, params: &CollapseParams) -> u32 {
+        collapse::collapse(self, seed, params)
+    }
+
+    /// Puts one collapse on notice: nothing falls until [Map::tick] has used up
+    /// `warning_ms`, which leaves time to clear the danger zone. A sprung trap
+    /// passes zero and falls on the very next tick.
+    ///
+    /// `near` aims it within a radius of a position. `params.count` is ignored.
+    /// Returns `None` if no spot fits the rules.
+    pub fn threaten_collapse(
+        &mut self,
+        seed: u64,
+        params: &CollapseParams,
+        near: Option<(TilePos, i32)>,
+        warning_ms: u32,
+    ) -> Option<&Threat> {
+        collapse::threaten(self, seed, params, near, warning_ms)
+            .then(|| self.threats.last())
+            .flatten()
+    }
+
+    /// Collapses that have given warning and are yet to fall.
+    pub fn threats(&self) -> &[Threat] {
+        &self.threats
+    }
+
+    /// Lets `elapsed_ms` pass and reports what came about: whatever stands on
+    /// one of the listed tiles has been caught.
+    pub fn tick(&mut self, elapsed_ms: u32) -> Happenings {
+        let mut due = Vec::new();
+        self.river_threats.retain_mut(|threat| {
+            threat.remaining_ms = threat.remaining_ms.saturating_sub(elapsed_ms);
+            let waiting = threat.remaining_ms > 0;
+            if !waiting {
+                due.push(threat.clone());
+            }
+            waiting
+        });
+        // Water first: rocks falling at the same moment must not land in it.
+        let mut water = Vec::new();
+        for river in due {
+            let new = river.tiles.iter().filter(|&&pos| !self.is_water(pos));
+            water.extend(new.copied().collect::<Vec<_>>());
+            self.add_river(river.seed, &river.params);
+        }
+        Happenings { rocks: collapse::tick(self, elapsed_ms), water }
+    }
+
+    /// Digs at the rubble on `pos`. How much `effort` one bout amounts to is up
+    /// to the digger's skill and tools. Returns `None` if there is no rubble.
+    pub fn dig(&mut self, pos: TilePos, effort: u32) -> Option<Dig> {
+        let left = self.rubble.get_mut(&pos)?;
+        *left = left.saturating_sub(effort);
+        Some(if *left == 0 {
+            self.rubble.remove(&pos);
+            Dig::Cleared
+        } else {
+            Dig::Remaining(*left)
+        })
+    }
+
+    /// The effort still needed to clear the rubble at `pos`, if there is any.
+    pub fn rubble(&self, pos: TilePos) -> Option<u32> {
+        self.rubble.get(&pos).copied()
+    }
+
+    /// Every tile of rubble with the effort it still needs, in a stable order.
+    pub fn rubble_tiles(&self) -> impl Iterator<Item = (TilePos, u32)> {
+        self.rubble.iter().map(|(&pos, &effort)| (pos, effort))
+    }
+
+    /// The way in: where reachability is judged from.
+    pub fn entrance(&self) -> TilePos {
+        self.locations[0].anchor()
+    }
+
+    /// Everything that can be walked or swum to from the entrance.
+    pub fn reachable(&self) -> HashSet<TilePos> {
+        self.passable_grid().fill([self.entrance()]).positions().collect()
+    }
+
+    /// For each location, whether something as wide as the corridors can get to
+    /// it from the entrance.
+    pub fn reachable_locations(&self) -> Vec<bool> {
+        self.locations_reached_in(&self.passable_grid())
+    }
+
+    fn passable_grid(&self) -> Grid {
+        let mut grid = Grid::new(self.bounds());
+        let water = self.covers.iter().filter(|(_, cover)| cover.is_water());
+        for &pos in self.tiles.keys().chain(water.map(|(pos, _)| pos)) {
+            grid.set(pos, !self.rubble.contains_key(&pos));
+        }
+        grid
+    }
+
+    fn locations_reached_in(&self, passable: &Grid) -> Vec<bool> {
+        let width = self.corridor_width;
+        // Positions are the lowest corner of such a body.
+        let covering = |pos: TilePos| {
+            (0..width).flat_map(move |dy| (0..width).map(move |dx| pos.offset(-dx, -dy)))
+        };
+        let seen = passable.eroded(width).fill(covering(self.entrance()));
+        self.locations
+            .iter()
+            .map(|location| covering(location.anchor()).any(|pos| seen.contains(pos)))
+            .collect()
+    }
+
+    /// Lets a river break in at once, without warning, whatever
+    /// [RiverParams::chance_percent] says. Rivers add up. Meant for setting a
+    /// map up; for a map in play use [Map::threaten_river].
     pub fn add_river(&mut self, seed: u64, params: &RiverParams) {
+        let mut covers = std::mem::take(&mut self.covers);
+        self.run_river(seed, params, &mut covers);
+        self.covers = covers;
+        // Rushing water carries rubble away, falling rocks included.
+        let covers = &self.covers;
+        let dry = |pos: &TilePos| !covers.get(pos).is_some_and(|cover| cover.is_water());
+        self.rubble.retain(|pos, _| dry(pos));
+        self.threats.retain_mut(|threat| threat.keep_tiles(dry));
+    }
+
+    fn run_river(&self, seed: u64, params: &RiverParams, covers: &mut BTreeMap<TilePos, Cover>) {
         let landmarks: Vec<TilePos> = self.locations.iter().map(Location::anchor).collect();
         let bounds = extent(self.tiles.keys().copied());
-        river::flood(seed, params, &self.tiles, bounds, &landmarks, &mut self.covers);
+        river::flood(seed, params, &self.tiles, bounds, &landmarks, covers);
+    }
+
+    fn is_water(&self, pos: TilePos) -> bool {
+        self.cover(pos).is_some_and(Cover::is_water)
+    }
+
+    /// Puts a river on notice: no water arrives until [Map::tick] has used up
+    /// `warning_ms`. It then runs just as [Map::add_river] would with the same
+    /// seed. Returns `None` if it would flood nothing new.
+    pub fn threaten_river(
+        &mut self,
+        seed: u64,
+        params: &RiverParams,
+        warning_ms: u32,
+    ) -> Option<&RiverThreat> {
+        // Rehearse the river on its own to learn where it goes.
+        let mut course = BTreeMap::new();
+        self.run_river(seed, params, &mut course);
+        let tiles: Vec<TilePos> = course
+            .into_iter()
+            .filter(|&(pos, cover)| cover.is_water() && !self.is_water(pos))
+            .map(|(pos, _)| pos)
+            .collect();
+        if tiles.is_empty() {
+            return None;
+        }
+        self.river_threats.push(RiverThreat {
+            seed,
+            params: *params,
+            tiles,
+            warning_ms,
+            remaining_ms: warning_ms,
+        });
+        self.river_threats.last()
+    }
+
+    /// Rivers that have given warning and are yet to break in.
+    pub fn river_threats(&self) -> &[RiverThreat] {
+        &self.river_threats
     }
 
     pub fn locations(&self) -> &[Location] {
@@ -200,19 +417,26 @@ impl Map {
         self.covers.get(&pos).copied()
     }
 
-    /// Whether `pos` can be walked, waded or swum: base floor or water.
+    /// Whether `pos` can be walked, waded or swum right now: base floor or
+    /// water, with no rubble on it.
     pub fn is_passable(&self, pos: TilePos) -> bool {
+        self.is_hollow(pos) && !self.rubble.contains_key(&pos)
+    }
+
+    /// Whether `pos` is anything other than solid rock or the void.
+    fn is_hollow(&self, pos: TilePos) -> bool {
         self.tiles.contains_key(&pos) || self.cover(pos).is_some_and(Cover::is_water)
     }
 
-    /// Impassable tiles touching passable ones, diagonals included.
+    /// Solid tiles touching floor or water, diagonals included. Rubble does not
+    /// count as wall.
     pub fn walls(&self) -> BTreeSet<TilePos> {
         // Wet tiles are all base floor, so these two cover everything passable.
         self.tiles
             .keys()
             .chain(self.covers.keys())
             .flat_map(|&pos| neighbourhood(pos, 1))
-            .filter(|&pos| !self.is_passable(pos))
+            .filter(|&pos| !self.is_hollow(pos))
             .collect()
     }
 
@@ -223,7 +447,7 @@ impl Map {
     }
 
     /// Text rendering: `.` location floor, `=` corridor, `#` wall, `~` deep
-    /// water, `-` shallow water, `,` wet floor.
+    /// water, `-` shallow water, `,` wet floor, `%` rubble.
     pub fn to_ascii(&self) -> String {
         let walls = self.walls();
         let (min, max) = self.bounds();
@@ -231,6 +455,10 @@ impl Map {
         for y in min.y..=max.y {
             for x in min.x..=max.x {
                 let pos = TilePos::new(x, y);
+                if self.rubble.contains_key(&pos) {
+                    text.push('%');
+                    continue;
+                }
                 text.push(match (self.cover(pos), self.tile(pos)) {
                     (Some(Cover::Deep), _) => '~',
                     (Some(Cover::Shallow), _) => '-',

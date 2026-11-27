@@ -1,0 +1,70 @@
+# Sound Notes
+
+Things that will need a sound effect eventually. There is no sound in the game
+yet.
+
+**Status** says where the thing that makes the sound stands:
+
+* **built**: it exists in the map code, so a sound has something to hook into
+* **planned**: discussed, not yet built
+* **suggested**: only an idea from these notes, drop freely
+
+## Collapses and traps
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Rumble, growing louder | A collapse has given warning | `Map::threats()`; urgency from `remaining_ms()` / `warning_ms()` | built |
+| Trickling grit and pebbles | Same, from the danger zone | `Threat::tiles()` | built |
+| Rockfall crash | Rocks land | `rocks` tiles returned by `Map::tick()` | built |
+| Trap springing | A trap is set off, just before the fall | a threat with `warning_ms()` of 0 | built |
+| Hit by falling rocks | Someone stands where rocks land | `Map::tick()` against positions | planned |
+
+## Digging and finds
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Dig strike (varies with tool) | Each bout of digging | `Map::dig()` gives `Dig::Remaining` | built (tools planned) |
+| Rubble giving way | A tile is cleared | `Map::dig()` gives `Dig::Cleared` | built |
+| Digging into soil or sand | Digging for buried things | - | planned |
+| Treasure found | Something buried is uncovered | - | planned |
+| Junk find (a spoon's sad clink) | Only odds and ends turn up | - | planned |
+| Rubble dumped into water | Building a bridge or footing | - | planned |
+
+## River and water
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Flowing water, louder when close | Near a river (a deeper tone near deep water) | `Map::cover()` around the listener | built |
+| Distant roar, growing louder | A river has given warning | `Map::river_threats()`; urgency from `remaining_ms()` / `warning_ms()` | built |
+| Water seeping and gurgling | Same, from the danger zone | `RiverThreat::tiles()` | built |
+| River bursting in | The water arrives | `water` tiles returned by `Map::tick()` | built |
+| Swept up by the flood | Someone stands where water arrives | the same tiles against positions | planned |
+| Wading splashes | Moving in shallow water | `Cover::Shallow` | planned |
+| Swimming strokes | Moving in deep water | `Cover::Deep` | planned |
+| Struggling and gasping | Poor swimmer, or running out of stamina | swimming skill, stamina | planned |
+
+## The player and others
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Footsteps per surface | Location floor, corridor, wet floor, rubble | `Map::tile()`, `Map::cover()` | planned |
+| Slip on wet floor | Moving or fighting on it | `Cover::Wet` | suggested |
+| Heavy breathing | Stamina low | stamina | suggested |
+| Recovered | Stamina full again | stamina | suggested |
+| Hurt | Taking damage | - | planned |
+| Combat (weapons, hits, enemies) | Fights | - | planned |
+
+## Items
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Pick up, drop (by material) | Handling items | `ItemKind::materials()` | suggested |
+| Salvage and smelting | Crafting | `ItemKind::materials()` | planned |
+| Treasure map unfolding | Reading a map | - | suggested |
+
+## General thoughts
+
+* Sounds in the world should come from their position, so a rumble or a river
+  tells the player which way it is.
+* Like the visual warnings, the collapse and flood warnings must stay audible
+  whatever else is going on, and sound distinct from each other.
