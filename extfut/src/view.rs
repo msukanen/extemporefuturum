@@ -11,13 +11,20 @@ use godot::classes::{
 use godot::global::{Key, MouseButton};
 use godot::prelude::*;
 
-use crate::map::{MAX_TWIST_NOISE, Map, MapParams, Tile, TilePos};
+use crate::map::{
+    Cover, MAX_RIVER_WIDTH, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, RiverParams, Tile,
+    TilePos,
+};
 
 /// Downward tilt of the camera, in degrees. The camera never rotates.
 const CAMERA_PITCH: f32 = 55.0;
 const CAMERA_DISTANCE: f32 = 150.0;
 const WALL_HEIGHT: f32 = 1.5;
-const FLOOR_DEPTH: f32 = 0.2;
+/// Floor is solid this far down, to form the banks of rivers.
+const FLOOR_DEPTH: f32 = 0.6;
+/// How far water lies below the floor.
+const WATER_DROP: f32 = 0.3;
+const WATER_DEPTH: f32 = 0.3;
 
 /// Shows one map. One tile is one unit; map `x`/`y` run along world X/Z.
 #[derive(GodotClass)]
@@ -41,6 +48,14 @@ pub struct MapView {
     /// Chance, out of 100, for each over-wide spot to stay as a pocket.
     #[export]
     pocket_percent: u32,
+    /// Chance, out of 100, for a map to have a river.
+    #[export]
+    river_percent: u32,
+    #[export]
+    river_width: i32,
+    /// How many tiles of floor beside a river are wet.
+    #[export]
+    wet_margin: i32,
 
     tiles: Option<Gd<Node3D>>,
     camera: Option<Gd<Camera3D>>,
@@ -66,6 +81,10 @@ impl INode3D for MapView {
             extra_loops: defaults.extra_loops,
             corridor_width: defaults.corridor_width,
             pocket_percent: defaults.pocket_percent,
+            // Unlike the library default, the preview starts with a river.
+            river_percent: 100,
+            river_width: defaults.river.width,
+            wet_margin: defaults.river.wet_margin,
             tiles: None,
             camera: None,
             label: None,
@@ -111,6 +130,12 @@ impl INode3D for MapView {
                         Key::C => self.adjust_twist(0, 10),
                         Key::R => self.set_pockets(i64::from(self.pocket_percent) - 10),
                         Key::T => self.set_pockets(i64::from(self.pocket_percent) + 10),
+                        Key::V => {
+                            let percent = if self.river_percent == 0 { 100 } else { 0 };
+                            self.set_river(percent, i64::from(self.river_width));
+                        }
+                        Key::N => self.adjust_river_width(-1),
+                        Key::M => self.adjust_river_width(1),
                         _ => {}
                     }
                 }
@@ -157,6 +182,15 @@ impl MapView {
         self.pocket_percent = percent.clamp(0, 100) as u32;
         self.rebuild();
     }
+
+    /// Changes the chance of a river and its width, and redraws the same map,
+    /// keeping the view where it is. Both values are clamped to their ranges.
+    #[func]
+    pub fn set_river(&mut self, percent: i64, width: i64) {
+        self.river_percent = percent.clamp(0, 100) as u32;
+        self.river_width = width.clamp(1, i64::from(MAX_RIVER_WIDTH)) as i32;
+        self.rebuild();
+    }
 }
 
 impl MapView {
@@ -168,7 +202,19 @@ impl MapView {
             extra_loops: self.extra_loops,
             corridor_width: self.corridor_width.clamp(1, 6),
             pocket_percent: self.pocket_percent,
+            river: RiverParams {
+                chance_percent: self.river_percent,
+                width: self.river_width,
+                wet_margin: self.wet_margin.clamp(0, MAX_WET_MARGIN),
+            },
         }
+    }
+
+    fn adjust_river_width(&mut self, change: i64) {
+        self.set_river(
+            i64::from(self.river_percent),
+            i64::from(self.river_width) + change,
+        );
     }
 
     fn adjust_twist(&mut self, noise: i64, percent: i64) {
@@ -185,26 +231,36 @@ impl MapView {
             old.queue_free();
         }
         let mut holder = Node3D::new_alloc();
+        // Dry floor only: anything covered is drawn as its cover.
         let floor = |kind: Tile| -> Vec<TilePos> {
-            map.tiles().filter(|&(_, tile)| tile == kind).map(|(pos, _)| pos).collect()
+            map.tiles()
+                .filter(|&(pos, tile)| tile == kind && map.cover(pos).is_none())
+                .map(|(pos, _)| pos)
+                .collect()
         };
+        let covered = |kind: Cover| -> Vec<TilePos> {
+            map.covers().filter(|&(_, cover)| cover == kind).map(|(pos, _)| pos).collect()
+        };
+        for (tiles, color) in [
+            (floor(Tile::Room), Color::from_rgb(0.72, 0.60, 0.42)),
+            (floor(Tile::Corridor), Color::from_rgb(0.40, 0.50, 0.62)),
+            (covered(Cover::Wet), Color::from_rgb(0.40, 0.38, 0.24)),
+        ] {
+            holder.add_child(&batch(&tiles, FLOOR_DEPTH, -FLOOR_DEPTH / 2.0, color));
+        }
+        for (tiles, color) in [
+            (covered(Cover::Shallow), Color::from_rgb(0.18, 0.55, 0.58)),
+            (covered(Cover::Deep), Color::from_rgb(0.05, 0.24, 0.40)),
+        ] {
+            let y = -WATER_DROP - WATER_DEPTH / 2.0;
+            holder.add_child(&batch(&tiles, WATER_DEPTH, y, color));
+        }
+        // Walls reach down as far as the floor, so no gap shows beside water.
         let walls: Vec<TilePos> = map.walls().into_iter().collect();
         holder.add_child(&batch(
-            &floor(Tile::Room),
-            FLOOR_DEPTH,
-            -FLOOR_DEPTH / 2.0,
-            Color::from_rgb(0.72, 0.60, 0.42),
-        ));
-        holder.add_child(&batch(
-            &floor(Tile::Corridor),
-            FLOOR_DEPTH,
-            -FLOOR_DEPTH / 2.0,
-            Color::from_rgb(0.40, 0.50, 0.62),
-        ));
-        holder.add_child(&batch(
             &walls,
-            WALL_HEIGHT,
-            WALL_HEIGHT / 2.0,
+            WALL_HEIGHT + FLOOR_DEPTH,
+            (WALL_HEIGHT - FLOOR_DEPTH) / 2.0,
             Color::from_rgb(0.34, 0.31, 0.30),
         ));
         self.base_mut().add_child(&holder);
@@ -216,13 +272,16 @@ impl MapView {
                  Space / Backspace: next / previous seed\n\
                  WASD or arrows: pan   wheel: zoom   F: fit\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
-                 R / T: wider pockets kept {}%",
+                 R / T: wider pockets kept {}%\n\
+                 V: river {}   N / M: river width {}",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
                 self.twist_noise,
                 self.twisting_percent,
                 self.pocket_percent,
+                if self.river_percent == 0 { "off" } else { "on" },
+                self.river_width,
             ));
         }
         self.bounds = map.bounds();
@@ -235,13 +294,23 @@ impl MapView {
         let depth = (max.y - min.y + 1) as f32;
         self.focus = Vector3::new((min.x + max.x) as f32 / 2.0, 0.0, (min.y + max.y) as f32 / 2.0);
 
-        let aspect = self.base().get_viewport().map_or(16.0 / 9.0, |viewport| {
-            let size = viewport.get_visible_rect().size;
-            size.x / size.y.max(1.0)
+        let screen = self
+            .base()
+            .get_viewport()
+            .map_or(Vector2::new(1280.0, 720.0), |viewport| viewport.get_visible_rect().size);
+        // The share of the screen's height left free below the help text.
+        let text_height = self.label.as_ref().map_or(0.0, |label| {
+            label.get_position().y + label.get_minimum_size().y
         });
+        let free = (1.0 - text_height / screen.y.max(1.0)).clamp(0.5, 1.0);
+
         // Tilting the camera foreshortens the ground along Z.
-        let height = depth * CAMERA_PITCH.to_radians().sin() + WALL_HEIGHT;
-        self.zoom = height.max(width / aspect) * 1.1;
+        let slope = CAMERA_PITCH.to_radians().sin();
+        let height = depth * slope + WALL_HEIGHT;
+        let aspect = screen.x / screen.y.max(1.0);
+        self.zoom = (height / free).max(width / aspect) * 1.05;
+        // Looking further north moves the map down, away from the text.
+        self.focus.z -= self.zoom * (1.0 - free) / 2.0 / slope;
         self.place_camera();
     }
 

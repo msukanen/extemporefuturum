@@ -4,11 +4,13 @@
 //! the engine. A seed and [MapParams] always produce the same [Map].
 
 mod corridor;
+mod river;
 mod shape;
 mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+pub use river::{Cover, MAX_RIVER_WIDTH, MAX_WET_MARGIN, RiverParams};
 pub use shape::Shape;
 
 use crate::rng::{Rng, mix};
@@ -28,6 +30,8 @@ const ROUTE_MARGIN: i32 = 10;
 pub const MAX_TWIST_NOISE: u32 = 160;
 /// Twist noise above which corridors start taking detours.
 pub const DETOUR_THRESHOLD: u32 = 100;
+/// Gives the river its own random stream, so that it leaves the base map alone.
+const RIVER_STREAM: u64 = 0x5249_5645_5200_0001;
 
 /// A grid position. In the 3D view `y` runs along the Z axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,7 +50,8 @@ impl TilePos {
     }
 }
 
-/// A walkable tile. Anything not listed in a map is solid or empty.
+/// A floor tile of the base map. Anywhere without one is solid or empty, unless
+/// a river has cut through it (see [Cover]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tile {
     Room,
@@ -118,6 +123,8 @@ pub struct MapParams {
     /// routes double up, mostly at high [MapParams::twist_noise]; this does not
     /// create new ones.
     pub pocket_percent: u32,
+    /// The underground river, absent by default.
+    pub river: RiverParams,
 }
 
 impl Default for MapParams {
@@ -129,6 +136,7 @@ impl Default for MapParams {
             extra_loops: 2,
             corridor_width: 2,
             pocket_percent: 0,
+            river: RiverParams::default(),
         }
     }
 }
@@ -138,6 +146,7 @@ pub struct Map {
     locations: Vec<Location>,
     links: Vec<Link>,
     tiles: BTreeMap<TilePos, Tile>,
+    covers: BTreeMap<TilePos, Cover>,
 }
 
 impl Map {
@@ -147,7 +156,21 @@ impl Map {
         let locations = place_locations(&mut rng, count);
         let links = plan_links(&mut rng, &locations, params);
         let tiles = carve(seed, &locations, &links, params);
-        Self { locations, links, tiles }
+        let mut map = Self { locations, links, tiles, covers: BTreeMap::new() };
+
+        let river_seed = mix(seed ^ RIVER_STREAM);
+        if Rng::new(river_seed).chance(params.river.chance_percent) {
+            map.add_river(mix(river_seed), &params.river);
+        }
+        map
+    }
+
+    /// Lets a river break in, whatever [RiverParams::chance_percent] says. This
+    /// works on a map already in play, and rivers add up.
+    pub fn add_river(&mut self, seed: u64, params: &RiverParams) {
+        let landmarks: Vec<TilePos> = self.locations.iter().map(Location::anchor).collect();
+        let bounds = extent(self.tiles.keys().copied());
+        river::flood(seed, params, &self.tiles, bounds, &landmarks, &mut self.covers);
     }
 
     pub fn locations(&self) -> &[Location] {
@@ -158,31 +181,49 @@ impl Map {
         &self.links
     }
 
-    /// Every floor tile, in a stable order.
+    /// Every base map floor tile, in a stable order.
     pub fn tiles(&self) -> impl Iterator<Item = (TilePos, Tile)> {
         self.tiles.iter().map(|(&pos, &tile)| (pos, tile))
     }
 
+    /// The base map floor at `pos`, whatever may be covering it.
     pub fn tile(&self, pos: TilePos) -> Option<Tile> {
         self.tiles.get(&pos).copied()
     }
 
-    /// Non-floor tiles touching floor, diagonals included.
+    /// Everything lying over the map, in a stable order.
+    pub fn covers(&self) -> impl Iterator<Item = (TilePos, Cover)> {
+        self.covers.iter().map(|(&pos, &cover)| (pos, cover))
+    }
+
+    pub fn cover(&self, pos: TilePos) -> Option<Cover> {
+        self.covers.get(&pos).copied()
+    }
+
+    /// Whether `pos` can be walked, waded or swum: base floor or water.
+    pub fn is_passable(&self, pos: TilePos) -> bool {
+        self.tiles.contains_key(&pos) || self.cover(pos).is_some_and(Cover::is_water)
+    }
+
+    /// Impassable tiles touching passable ones, diagonals included.
     pub fn walls(&self) -> BTreeSet<TilePos> {
+        // Wet tiles are all base floor, so these two cover everything passable.
         self.tiles
             .keys()
+            .chain(self.covers.keys())
             .flat_map(|&pos| neighbourhood(pos, 1))
-            .filter(|pos| !self.tiles.contains_key(pos))
+            .filter(|&pos| !self.is_passable(pos))
             .collect()
     }
 
-    /// Smallest and largest coordinates covered by floor or wall.
+    /// Smallest and largest coordinates holding floor, water or wall.
     pub fn bounds(&self) -> (TilePos, TilePos) {
-        let (min, max) = extent(self.tiles.keys().copied());
+        let (min, max) = extent(self.tiles.keys().chain(self.covers.keys()).copied());
         (min.offset(-1, -1), max.offset(1, 1))
     }
 
-    /// Text rendering: `.` location floor, `=` corridor, `#` wall.
+    /// Text rendering: `.` location floor, `=` corridor, `#` wall, `~` deep
+    /// water, `-` shallow water, `,` wet floor.
     pub fn to_ascii(&self) -> String {
         let walls = self.walls();
         let (min, max) = self.bounds();
@@ -190,11 +231,14 @@ impl Map {
         for y in min.y..=max.y {
             for x in min.x..=max.x {
                 let pos = TilePos::new(x, y);
-                text.push(match self.tile(pos) {
-                    Some(Tile::Room) => '.',
-                    Some(Tile::Corridor) => '=',
-                    None if walls.contains(&pos) => '#',
-                    None => ' ',
+                text.push(match (self.cover(pos), self.tile(pos)) {
+                    (Some(Cover::Deep), _) => '~',
+                    (Some(Cover::Shallow), _) => '-',
+                    (Some(Cover::Wet), _) => ',',
+                    (None, Some(Tile::Room)) => '.',
+                    (None, Some(Tile::Corridor)) => '=',
+                    (None, None) if walls.contains(&pos) => '#',
+                    (None, None) => ' ',
                 });
             }
             text.push('\n');
