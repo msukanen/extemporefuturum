@@ -7,8 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::grid::Grid;
-use super::{Map, Tile, TilePos, neighbourhood};
+use super::{Map, Reach, Tile, TilePos, neighbourhood};
 use crate::rng::Rng;
 
 /// Longest stretch of corridor [CollapseParams::depth] can fill.
@@ -226,22 +225,6 @@ fn place(
     placed
 }
 
-/// What can be reached from the entrance at some moment.
-struct Reach {
-    tiles: Grid,
-    locations: Vec<bool>,
-}
-
-impl Reach {
-    fn of(map: &Map) -> Self {
-        let passable = map.passable_grid();
-        Self {
-            locations: map.locations_reached_in(&passable),
-            tiles: passable.fill([map.entrance()]),
-        }
-    }
-}
-
 /// Drops rubble on `tiles`. Given a `baseline`, it refuses to cut off anything
 /// reachable in it, and otherwise brings it up to date.
 fn bury(map: &mut Map, tiles: &[TilePos], effort: u32, baseline: &mut Option<Reach>) -> bool {
@@ -251,22 +234,13 @@ fn bury(map: &mut Map, tiles: &[TilePos], effort: u32, baseline: &mut Option<Rea
     let Some(before) = baseline else {
         return true;
     };
-    // Rubble only ever shrinks what is reachable, so counting is enough: all
-    // that may disappear are the buried tiles themselves.
-    let buried = tiles.iter().filter(|&&pos| before.tiles.contains(pos)).count();
-    let passable = map.passable_grid();
-    let reached = passable.fill([map.entrance()]);
-    if reached.len() + buried == before.tiles.len()
-        && map.locations_reached_in(&passable) == before.locations
-    {
-        before.tiles = reached;
-        true
-    } else {
+    let kept = before.survives(map, tiles);
+    if !kept {
         for pos in tiles {
             map.rubble.remove(pos);
         }
-        false
     }
+    kept
 }
 
 /// A slab across the corridor at `at`, `depth` tiles long, or nothing if no
@@ -346,6 +320,6 @@ fn heap(map: &Map, rng: &mut Rng, at: TilePos) -> Vec<TilePos> {
             // Solid in the middle, patchy around the edge.
             distance <= radius || (distance == radius + 1 && rng.chance(40))
         })
-        .filter(|p| map.tiles.get(p) == Some(&Tile::Room))
+        .filter(|p| map.tiles.get(p) == Some(&Tile::Room) && !map.has_prop(*p))
         .collect()
 }

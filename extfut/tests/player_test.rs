@@ -1,11 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+mod common;
 
 use extfut::map::{CollapseParams, Cover, Map, MapParams, RiverParams, TilePos};
 use extfut::player::{PLAYER_RADIUS, Player, WALK_SPEED};
 use extfut::rng::Rng;
-
-/// A frame at 60 a second.
-const FRAME: f32 = 1.0 / 60.0;
 
 fn messy() -> MapParams {
     MapParams {
@@ -24,46 +21,6 @@ fn open_ground(map: &Map, pos: TilePos) -> bool {
 fn moved(from: Player, to: Player) -> f32 {
     let (a, b) = (from.position(), to.position());
     (b.0 - a.0).hypot(b.1 - a.1)
-}
-
-/// The shortest way from `start` to `goal`, tile by tile.
-fn path(map: &Map, start: TilePos, goal: TilePos) -> Option<Vec<TilePos>> {
-    let mut came_from = HashMap::from([(start, start)]);
-    let mut queue = VecDeque::from([start]);
-    while let Some(pos) = queue.pop_front() {
-        if pos == goal {
-            let mut way = vec![goal];
-            while *way.last()? != start {
-                way.push(came_from[way.last()?]);
-            }
-            way.reverse();
-            return Some(way);
-        }
-        for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
-            let next = pos.offset(dx, dy);
-            if map.is_passable(next) && !came_from.contains_key(&next) {
-                came_from.insert(next, pos);
-                queue.push_back(next);
-            }
-        }
-    }
-    None
-}
-
-/// Steers frame by frame until within `near` of the middle of `goal`.
-fn steer(player: &mut Player, map: &Map, goal: TilePos, near: f32) -> bool {
-    for _ in 0..120 {
-        let (x, y) = player.position();
-        let (dx, dy) = (goal.x as f32 - x, goal.y as f32 - y);
-        let distance = dx.hypot(dy);
-        if distance <= near {
-            return true;
-        }
-        // Slow down on arrival rather than overshoot.
-        let eagerness = (distance / (WALK_SPEED * FRAME)).min(1.0) / distance;
-        player.walk(map, dx * eagerness, dy * eagerness, FRAME);
-    }
-    false
 }
 
 #[test]
@@ -196,20 +153,7 @@ fn every_location_can_be_walked_to() {
                 ..MapParams::default()
             };
             let map = Map::generate(seed, &params);
-            let mut player = Player::spawn(&map);
-            for location in map.locations() {
-                let way = path(&map, player.tile(), location.anchor())
-                    .unwrap_or_else(|| panic!("seed {seed} width {width}: no way"));
-                for tile in way {
-                    // Loosely followed, so corners get cut and slid around.
-                    assert!(
-                        steer(&mut player, &map, tile, 0.4),
-                        "seed {seed} width {width}: stuck at {:?} making for {tile:?}",
-                        player.position()
-                    );
-                }
-                assert!(player.fits(&map));
-            }
+            common::tour(&map, &format!("seed {seed} width {width}"));
         }
     }
 }

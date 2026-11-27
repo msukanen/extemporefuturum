@@ -7,18 +7,21 @@ use godot::classes::camera_3d::ProjectionType;
 use godot::classes::environment::{AmbientSource, BgMode};
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
-    BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, DirectionalLight3D, Environment, INode3D, Input,
-    InputEvent, InputEventKey, InputEventMouseButton, Label, Material, MeshInstance3D, MultiMesh,
-    MultiMeshInstance3D, Node3D, ShaderMaterial, StandardMaterial3D, WorldEnvironment,
+    BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
+    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Material, Mesh,
+    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, ShaderMaterial,
+    SphereMesh, StandardMaterial3D, WorldEnvironment,
 };
 use godot::global::{Key, MouseButton};
 use godot::obj::Inherits;
 use godot::prelude::*;
 
-use crate::cutaway;
+use crate::cutaway::{self, Focus};
+use crate::enemy::{ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
-    MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, RiverParams, Tile, TilePos,
+    MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
+    RiverParams, Tile, TilePos,
 };
 use crate::player::{PLAYER_RADIUS, Player};
 use crate::rng::mix;
@@ -55,6 +58,22 @@ const SWIM_SINK: f32 = 0.85;
 /// How far around the player is kept in sight to begin with, and at most.
 const REVEAL_RADIUS: f32 = 2.5;
 const MAX_REVEAL_RADIUS: f32 = 6.0;
+/// Enemies this near the player are kept in sight as well, with this much room
+/// around them.
+const ENEMY_NEAR: f32 = 7.0;
+const ENEMY_REVEAL: f32 = 1.2;
+/// Enemies the preview asks for to begin with.
+const PREVIEW_ENEMIES: u32 = 6;
+const ENEMY_HEIGHT: f32 = 1.0;
+/// Gives enemies their own run of luck, apart from the map's.
+const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
+const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
+/// Props the preview asks for to begin with.
+const PREVIEW_PROPS: u32 = 16;
+/// Height of the slab marking a prop's footprint.
+const PLINTH_HEIGHT: f32 = 0.06;
+const PROP_KINDS: [PropKind; 4] =
+    [PropKind::Pillar, PropKind::Statue, PropKind::Boulder, PropKind::Shelf];
 
 /// Shows one map and the player on it. One tile is one unit; map `x`/`y` run
 /// along world X/Z.
@@ -103,6 +122,12 @@ pub struct MapView {
     /// zero turns that off.
     #[export]
     reveal_radius: f32,
+    /// How many large props to try for.
+    #[export]
+    prop_count: u32,
+    /// How many enemies to try for.
+    #[export]
+    enemy_count: u32,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
@@ -111,6 +136,16 @@ pub struct MapView {
     avatar: Option<Gd<MeshInstance3D>>,
     /// What the walls are made of, so that they can be seen through.
     wall_material: Option<Gd<ShaderMaterial>>,
+    /// For walls that stay solid: the same stuff, never told to cut anything,
+    /// so that the two look alike.
+    solid_wall_material: Option<Gd<ShaderMaterial>>,
+    /// Likewise for each kind of prop.
+    prop_materials: Vec<(PropKind, Gd<ShaderMaterial>)>,
+    horde: Horde,
+    /// A figure for each enemy, in the horde's order.
+    enemy_figures: Vec<Gd<MeshInstance3D>>,
+    /// Paint for wandering and for chasing enemies.
+    enemy_paint: Option<[Gd<StandardMaterial3D>; 2]>,
     /// Whether the camera stays on the player.
     following: bool,
     warning: Option<Warning>,
@@ -155,10 +190,17 @@ impl INode3D for MapView {
             rubble_effort: defaults.collapses.effort,
             may_cut_off: defaults.collapses.may_cut_off,
             reveal_radius: REVEAL_RADIUS,
+            prop_count: PREVIEW_PROPS,
+            enemy_count: PREVIEW_ENEMIES,
+            horde: Horde::default(),
+            enemy_figures: Vec::new(),
+            enemy_paint: None,
             map: None,
             player: None,
             avatar: None,
             wall_material: None,
+            solid_wall_material: None,
+            prop_materials: Vec::new(),
             following: true,
             warning: None,
             clock: 0.0,
@@ -180,8 +222,13 @@ impl INode3D for MapView {
         self.add_camera();
         self.add_label();
         self.add_avatar();
-        self.wall_material =
-            Some(cutaway::material(Color::from_rgb(0.34, 0.31, 0.30), CAMERA_PITCH));
+        self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(|(r, g, b)| {
+            let mut paint = StandardMaterial3D::new_gd();
+            paint.set_albedo(Color::from_rgb(r, g, b));
+            paint.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+            paint
+        }));
+        self.add_cutaways();
         self.show_seed(self.seed);
     }
 
@@ -205,7 +252,10 @@ impl INode3D for MapView {
             self.focus += Vector3::new(x, 0.0, z) * (self.zoom * delta as f32);
         }
         self.pass_time(delta);
-        self.place_avatar();
+        if let (Some(player), Some(map)) = (self.player.as_ref(), self.map.as_ref()) {
+            self.horde.update(map, player, delta as f32);
+        }
+        self.place_figures();
         self.place_camera();
     }
 
@@ -218,6 +268,10 @@ impl INode3D for MapView {
                         Key::BACKSPACE => self.show_seed(self.seed.wrapping_sub(1)),
                         Key::F => self.fit_view(),
                         Key::P => self.follow_player(),
+                        Key::KEY_1 => self.set_props(i64::from(self.prop_count) - 4),
+                        Key::KEY_2 => self.set_props(i64::from(self.prop_count) + 4),
+                        Key::KEY_3 => self.set_enemies(i64::from(self.enemy_count) - 2),
+                        Key::KEY_4 => self.set_enemies(i64::from(self.enemy_count) + 2),
                         Key::J => self.set_reveal(self.reveal_radius - 0.5),
                         Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
@@ -284,7 +338,7 @@ impl MapView {
     #[func]
     pub fn set_reveal(&mut self, radius: f32) {
         self.reveal_radius = radius.clamp(0.0, MAX_REVEAL_RADIUS);
-        self.place_avatar();
+        self.place_figures();
         self.draw(); // for the help text
     }
 
@@ -305,7 +359,7 @@ impl MapView {
         let open = self.map.as_ref().is_some_and(|map| map.is_passable(pos));
         if open {
             self.player = Some(Player::at(pos));
-            self.place_avatar();
+            self.place_figures();
             self.place_camera();
         }
         open
@@ -345,6 +399,65 @@ impl MapView {
         self.collapse_count = count.clamp(0, i64::from(MAX_PREVIEW_COLLAPSES)) as u32;
         self.may_cut_off = may_cut_off;
         self.rebuild();
+    }
+
+    /// Changes the props asked for and redraws the same map, keeping the view
+    /// where it is. Any digging done is undone.
+    #[func]
+    pub fn set_props(&mut self, count: i64) {
+        self.prop_count = count.clamp(0, i64::from(MAX_PROPS)) as u32;
+        self.rebuild();
+    }
+
+    /// The tiles props stand on, as `(x, y)` pairs.
+    #[func]
+    pub fn prop_positions(&self) -> Array<Vector2i> {
+        self.map
+            .iter()
+            .flat_map(|map| map.props())
+            .flat_map(Prop::tiles)
+            .map(|pos| Vector2i::new(pos.x, pos.y))
+            .collect()
+    }
+
+    /// Changes the enemies asked for and puts them on the map afresh.
+    #[func]
+    pub fn set_enemies(&mut self, count: i64) {
+        self.enemy_count = count.clamp(0, i64::from(MAX_ENEMIES)) as u32;
+        self.spawn_enemies();
+        self.draw(); // for the help text
+    }
+
+    /// Where the enemies are, in tiles.
+    #[func]
+    pub fn enemy_positions(&self) -> Array<Vector2> {
+        self.horde
+            .enemies()
+            .iter()
+            .map(|enemy| {
+                let (x, y) = enemy.position();
+                Vector2::new(x, y)
+            })
+            .collect()
+    }
+
+    /// How many enemies are giving chase.
+    #[func]
+    pub fn chasing_count(&self) -> i64 {
+        let chasing = self.horde.enemies().iter().filter(|enemy| enemy.mood() == Mood::Chasing);
+        chasing.count() as i64
+    }
+
+    /// Moves enemy number `index` to the middle of tile `x`, `y`. False if there
+    /// is no such enemy or the tile cannot be stood on.
+    #[func]
+    pub fn place_enemy(&mut self, index: i64, x: i32, y: i32) -> bool {
+        let (Some(map), Ok(index)) = (self.map.as_ref(), usize::try_from(index)) else {
+            return false;
+        };
+        let moved = self.horde.place(map, index, TilePos::new(x, y));
+        self.place_figures();
+        moved
     }
 
     /// Digs once at tile `x`, `y`. False if there is no rubble there.
@@ -447,6 +560,7 @@ impl MapView {
                 width: self.river_width,
                 wet_margin: self.wet_margin.clamp(0, MAX_WET_MARGIN),
             },
+            props: PropParams { count: self.prop_count },
             collapses: CollapseParams {
                 count: self.collapse_count.min(MAX_PREVIEW_COLLAPSES),
                 depth: self.collapse_depth,
@@ -506,6 +620,8 @@ impl MapView {
                 }
                 player.get_clear(map);
             }
+            self.horde.get_clear(map);
+            self.sync_figures();
             self.draw();
             self.show_warning();
         }
@@ -702,7 +818,7 @@ impl MapView {
         let staying = self.player.filter(|player| player.fits(&map));
         self.player = Some(staying.unwrap_or_else(|| Player::spawn(&map)));
         self.map = Some(map);
-        self.place_avatar();
+        self.spawn_enemies();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -748,9 +864,23 @@ impl MapView {
         footing.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
         let size = Vector3::new(1.0, FLOOR_DEPTH, 1.0);
         holder.add_child(&instances(&walls, size, -FLOOR_DEPTH / 2.0, &footing));
-        if let Some(material) = self.wall_material.as_ref() {
-            let size = Vector3::new(1.0, WALL_HEIGHT, 1.0);
-            holder.add_child(&instances(&walls, size, WALL_HEIGHT / 2.0, material));
+        // Looking north, a wall hides nothing worth seeing unless there is
+        // floor or water right behind it. Others stay solid.
+        let (hiding, solid): (Vec<TilePos>, Vec<TilePos>) = walls.into_iter().partition(|pos| {
+            let behind = pos.offset(0, -1);
+            map.tile(behind).is_some() || map.cover(behind).is_some_and(Cover::is_water)
+        });
+        let size = Vector3::new(1.0, WALL_HEIGHT, 1.0);
+        for (tiles, material) in [
+            (hiding, self.wall_material.as_ref()),
+            (solid, self.solid_wall_material.as_ref()),
+        ] {
+            if let Some(material) = material {
+                holder.add_child(&instances(&tiles, size, WALL_HEIGHT / 2.0, material));
+            }
+        }
+        for prop in map.props() {
+            self.draw_prop(prop, &mut holder);
         }
         // One batch for each stage of digging.
         let mut heaps: BTreeMap<u32, Vec<TilePos>> = BTreeMap::new();
@@ -772,6 +902,7 @@ impl MapView {
                  WASD: walk   P: follow the player   Tab: hide help\n\
                  Arrows: pan   wheel: zoom   F: fit the whole map\n\
                  J / K: see-through radius {}\n\
+                 1 / 2: props {}   3 / 4: enemies {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
                  V: river {}   N / M: river width {}\n\
@@ -783,6 +914,8 @@ impl MapView {
                 map.locations().len(),
                 map.links().len(),
                 self.reveal_radius,
+                self.prop_count,
+                self.enemy_count,
                 self.twist_noise,
                 self.twisting_percent,
                 self.pocket_percent,
@@ -847,23 +980,85 @@ impl MapView {
         self.place_camera();
     }
 
-    /// Puts the player's figure where the player is, low in the water when
-    /// wading or swimming, and keeps it in sight.
-    fn place_avatar(&mut self) {
+    /// Puts the enemies on the map afresh, with figures to match.
+    fn spawn_enemies(&mut self) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        let seed = mix(self.seed as u64 ^ ENEMY_STREAM);
+        self.horde = Horde::spawn(map, seed, self.enemy_count);
+        self.sync_figures();
+        self.place_figures();
+    }
+
+    /// Makes as many enemy figures as there are enemies.
+    fn sync_figures(&mut self) {
+        while self.enemy_figures.len() > self.horde.enemies().len() {
+            if let Some(mut figure) = self.enemy_figures.pop() {
+                figure.queue_free();
+            }
+        }
+        while self.enemy_figures.len() < self.horde.enemies().len() {
+            // A cone, to tell them from the player at a glance.
+            let mut mesh = CylinderMesh::new_gd();
+            mesh.set_top_radius(0.0);
+            mesh.set_bottom_radius(ENEMY_RADIUS);
+            mesh.set_height(ENEMY_HEIGHT);
+            let mut figure = MeshInstance3D::new_alloc();
+            figure.set_mesh(&mesh);
+            self.base_mut().add_child(&figure);
+            self.enemy_figures.push(figure);
+        }
+    }
+
+    /// Puts the player's and the enemies' figures where they are, and keeps the
+    /// player and the enemies near them in sight.
+    fn place_figures(&mut self) {
         let (Some(player), Some(map)) = (self.player, self.map.as_ref()) else {
             return;
         };
-        let sink = match map.cover(player.tile()) {
+        // How low a figure sits when wading or swimming.
+        let sink = |pos: TilePos| match map.cover(pos) {
             Some(Cover::Deep) => SWIM_SINK,
             Some(Cover::Shallow) => WATER_DROP,
             Some(Cover::Wet) | None => 0.0,
         };
         let (x, y) = player.position();
         if let Some(avatar) = self.avatar.as_mut() {
-            avatar.set_position(Vector3::new(x, PLAYER_HEIGHT / 2.0 - sink, y));
+            let height = PLAYER_HEIGHT / 2.0 - sink(player.tile());
+            avatar.set_position(Vector3::new(x, height, y));
         }
-        if let Some(material) = self.wall_material.as_mut() {
-            cutaway::reveal(material, Vector3::new(x, 0.0, y), self.reveal_radius);
+
+        // Enemies near the player, with how far off they are.
+        let mut near: Vec<(f32, Focus)> = Vec::new();
+        for (enemy, figure) in self.horde.enemies().iter().zip(&mut self.enemy_figures) {
+            let (ex, ey) = enemy.position();
+            // Enemies are shorter than the player, so sink them less.
+            let height = ENEMY_HEIGHT / 2.0 - sink(enemy.tile()) * ENEMY_HEIGHT / PLAYER_HEIGHT;
+            figure.set_position(Vector3::new(ex, height, ey));
+            if let Some(paint) = self.enemy_paint.as_ref() {
+                let mood = usize::from(enemy.mood() == Mood::Chasing);
+                figure.set_material_override(&paint[mood].clone().upcast::<Material>());
+            }
+            let away = (ex - x).hypot(ey - y);
+            if away < ENEMY_NEAR {
+                // The room around one grows as it comes near, not all at once.
+                let radius = ENEMY_REVEAL * (ENEMY_NEAR - away).min(1.0);
+                near.push((away, Focus { position: Vector3::new(ex, 0.0, ey), radius }));
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        // None of it when seeing through is turned off.
+        let mut foci = Vec::new();
+        if self.reveal_radius > 0.0 {
+            let position = Vector3::new(x, 0.0, y);
+            foci.push(Focus { position, radius: self.reveal_radius });
+            foci.extend(near.into_iter().map(|(_, focus)| focus));
+        }
+        let props = self.prop_materials.iter_mut().map(|(_, material)| material);
+        for material in self.wall_material.iter_mut().chain(props) {
+            cutaway::reveal(material, &foci);
         }
     }
 
@@ -890,6 +1085,49 @@ impl MapView {
         self.base_mut().add_child(&camera);
         camera.make_current();
         self.camera = Some(camera);
+    }
+
+    /// Makes the materials of everything that gets out of the player's way.
+    fn add_cutaways(&mut self) {
+        let material = |(r, g, b)| cutaway::material(Color::from_rgb(r, g, b), CAMERA_PITCH);
+        self.wall_material = Some(material(WALL_COLOR));
+        self.solid_wall_material = Some(material(WALL_COLOR));
+        self.prop_materials = PROP_KINDS
+            .into_iter()
+            .map(|kind| (kind, material(prop_color(kind))))
+            .collect();
+    }
+
+    /// Adds the figure of a prop, standing in the middle of its footprint.
+    fn draw_prop(&self, prop: &Prop, holder: &mut Gd<Node3D>) {
+        let Some((_, material)) = self.prop_materials.iter().find(|(kind, _)| *kind == prop.kind)
+        else {
+            return;
+        };
+        let x = prop.corner.x as f32 + (prop.width - 1) as f32 / 2.0;
+        let z = prop.corner.y as f32 + (prop.depth - 1) as f32 / 2.0;
+        // Each part with the height of its middle.
+        for (mesh, y) in prop_parts(prop) {
+            let mut part = MeshInstance3D::new_alloc();
+            part.set_mesh(&mesh.upcast::<Mesh>());
+            part.set_material_override(&material.clone().upcast::<Material>());
+            part.set_position(Vector3::new(x, y, z));
+            cutaway::only_in_front(&mut part, prop.width as f32);
+            holder.add_child(&part);
+        }
+        // Stays put when the rest is cut away, to show what is in the way.
+        let (r, g, b) = prop_color(prop.kind);
+        let mut paint = StandardMaterial3D::new_gd();
+        paint.set_albedo(Color::from_rgb(r * 0.55, g * 0.55, b * 0.55));
+        paint.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+        let mut slab = BoxMesh::new_gd();
+        let (width, depth) = (prop.width as f32 - 0.1, prop.depth as f32 - 0.1);
+        slab.set_size(Vector3::new(width, PLINTH_HEIGHT, depth));
+        slab.set_material(&paint.upcast::<Material>());
+        let mut plinth = MeshInstance3D::new_alloc();
+        plinth.set_mesh(&slab);
+        plinth.set_position(Vector3::new(x, PLINTH_HEIGHT / 2.0, z));
+        holder.add_child(&plinth);
     }
 
     fn add_avatar(&mut self) {
@@ -955,6 +1193,53 @@ struct Zone {
     specks: Gd<MultiMeshInstance3D>,
     /// The tile each speck belongs to.
     motes: Vec<TilePos>,
+}
+
+fn prop_color(kind: PropKind) -> (f32, f32, f32) {
+    match kind {
+        PropKind::Pillar => (0.66, 0.64, 0.58),
+        PropKind::Statue => (0.30, 0.56, 0.44),
+        PropKind::Boulder => (0.46, 0.37, 0.31),
+        PropKind::Shelf => (0.52, 0.32, 0.14),
+    }
+}
+
+/// The shapes making up a prop, each with the height of its middle. All of it
+/// stands taller than the player.
+fn prop_parts(prop: &Prop) -> Vec<(Gd<PrimitiveMesh>, f32)> {
+    let cuboid = |width: f32, height: f32, depth: f32| {
+        let mut mesh = BoxMesh::new_gd();
+        mesh.set_size(Vector3::new(width, height, depth));
+        mesh.upcast::<PrimitiveMesh>()
+    };
+    match prop.kind {
+        PropKind::Pillar => {
+            let mut shaft = CylinderMesh::new_gd();
+            shaft.set_top_radius(0.38);
+            shaft.set_bottom_radius(0.46);
+            shaft.set_height(2.2);
+            vec![(shaft.upcast(), 1.1)]
+        }
+        PropKind::Statue => {
+            let mut figure = CapsuleMesh::new_gd();
+            figure.set_radius(0.24);
+            figure.set_height(1.4);
+            vec![(cuboid(0.9, 0.5, 0.9), 0.25), (figure.upcast(), 1.2)]
+        }
+        PropKind::Boulder => {
+            let mut rock = SphereMesh::new_gd();
+            rock.set_radius(0.98);
+            rock.set_height(1.8);
+            rock.set_radial_segments(9);
+            rock.set_rings(5);
+            // Sunk a little into the floor.
+            vec![(rock.upcast(), 0.75)]
+        }
+        PropKind::Shelf => {
+            let (width, depth) = (prop.width as f32 - 0.1, prop.depth as f32 - 0.1);
+            vec![(cuboid(width, 1.7, depth), 0.85)]
+        }
+    }
 }
 
 /// One box per tile, drawn as a single batch.

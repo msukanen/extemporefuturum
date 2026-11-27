@@ -56,6 +56,24 @@ yet.
 | Hurt | Taking damage | - | planned |
 | Combat (weapons, hits, enemies) | Fights | - | planned |
 
+## Enemies
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Alerted cry | One takes notice of the player | `Enemy::mood()` turning to `Mood::Chasing` | built |
+| Giving up grumble | One loses the trail | `Enemy::mood()` turning back to `Mood::Wandering` | suggested |
+| Idle muttering, shuffling | Wandering within earshot, even unseen | `Horde::enemies()` positions | built |
+| Pursuing footsteps (and splashes) | Chasing | the same, with `Map::cover()` | built |
+| Hit by rocks or swept up | Caught by a hazard | `Map::tick()` against `Enemy::overlaps()` | planned |
+| Attacking, being hit, dying | Fights | - | planned |
+
+## Large props
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Knock or thud (by what it is made of) | Walking into one | `Prop::kind` | suggested |
+| Searching, rummaging a shelf | Looking through one | `PropKind::Shelf` | suggested |
+
 ## Items
 
 | Sound | When | Hook | Status |

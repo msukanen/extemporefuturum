@@ -2,7 +2,9 @@
 
 use godot::prelude::*;
 
+mod body;
 mod cutaway;
+pub mod enemy;
 pub mod item;
 pub mod map;
 pub mod player;

@@ -6,6 +6,7 @@
 mod collapse;
 mod corridor;
 mod grid;
+mod prop;
 mod river;
 mod shape;
 mod trim;
@@ -13,6 +14,7 @@ mod trim;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub use collapse::{CollapseParams, DEFAULT_WARNING_MS, MAX_COLLAPSE_DEPTH, Threat};
+pub use prop::{MAX_PROPS, Prop, PropKind, PropParams};
 pub use river::{
     Cover, DEFAULT_FLOOD_WARNING_MS, MAX_RIVER_WIDTH, MAX_WET_MARGIN, RiverParams, RiverThreat,
 };
@@ -40,6 +42,8 @@ pub const DETOUR_THRESHOLD: u32 = 100;
 const RIVER_STREAM: u64 = 0x5249_5645_5200_0001;
 /// Likewise for collapses.
 const COLLAPSE_STREAM: u64 = 0x5255_4242_4c45_0001;
+/// And for props.
+const PROP_STREAM: u64 = 0x5052_4f50_5300_0001;
 
 /// A grid position. In the 3D view `y` runs along the Z axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -133,6 +137,8 @@ pub struct MapParams {
     pub pocket_percent: u32,
     /// The underground river, absent by default.
     pub river: RiverParams,
+    /// Large things standing in locations, none by default.
+    pub props: PropParams,
     /// Rubble blocking parts of the map, none by default.
     pub collapses: CollapseParams,
 }
@@ -171,6 +177,7 @@ impl Default for MapParams {
             corridor_width: 2,
             pocket_percent: 0,
             river: RiverParams::default(),
+            props: PropParams::default(),
             collapses: CollapseParams::default(),
         }
     }
@@ -182,6 +189,9 @@ pub struct Map {
     links: Vec<Link>,
     tiles: BTreeMap<TilePos, Tile>,
     covers: BTreeMap<TilePos, Cover>,
+    props: Vec<Prop>,
+    /// The tiles the props stand on.
+    prop_tiles: BTreeSet<TilePos>,
     /// Effort still needed to clear each tile of rubble.
     rubble: BTreeMap<TilePos, u32>,
     /// Collapses that have given warning and are yet to fall.
@@ -203,19 +213,39 @@ impl Map {
             links,
             tiles,
             covers: BTreeMap::new(),
+            props: Vec::new(),
+            prop_tiles: BTreeSet::new(),
             rubble: BTreeMap::new(),
             threats: Vec::new(),
             river_threats: Vec::new(),
             corridor_width: params.corridor_width.max(1),
         };
 
-        // Layers go on in this order: collapses respect where the water is.
+        // Layers go on in this order: props keep out of the water, and
+        // collapses respect both.
         let river_seed = mix(seed ^ RIVER_STREAM);
         if Rng::new(river_seed).chance(params.river.chance_percent) {
             map.add_river(mix(river_seed), &params.river);
         }
+        map.add_props(mix(seed ^ PROP_STREAM), &params.props);
         map.add_collapses(mix(seed ^ COLLAPSE_STREAM), &params.collapses);
         map
+    }
+
+    /// Stands up to `params.count` more props on location floors and returns how
+    /// many found a spot. Meant for setting a map up.
+    pub fn add_props(&mut self, seed: u64, params: &PropParams) -> u32 {
+        prop::furnish(self, seed, params)
+    }
+
+    /// Every prop, in the order they were placed.
+    pub fn props(&self) -> &[Prop] {
+        &self.props
+    }
+
+    /// Whether a prop stands on `pos`.
+    pub fn has_prop(&self, pos: TilePos) -> bool {
+        self.prop_tiles.contains(&pos)
     }
 
     /// Brings down up to `params.count` collapses at once, without warning, and
@@ -313,7 +343,7 @@ impl Map {
         let mut grid = Grid::new(self.bounds());
         let water = self.covers.iter().filter(|(_, cover)| cover.is_water());
         for &pos in self.tiles.keys().chain(water.map(|(pos, _)| pos)) {
-            grid.set(pos, !self.rubble.contains_key(&pos));
+            grid.set(pos, !self.rubble.contains_key(&pos) && !self.has_prop(pos));
         }
         grid
     }
@@ -418,9 +448,9 @@ impl Map {
     }
 
     /// Whether `pos` can be walked, waded or swum right now: base floor or
-    /// water, with no rubble on it.
+    /// water, with no rubble or prop on it.
     pub fn is_passable(&self, pos: TilePos) -> bool {
-        self.is_hollow(pos) && !self.rubble.contains_key(&pos)
+        self.is_hollow(pos) && !self.rubble.contains_key(&pos) && !self.has_prop(pos)
     }
 
     /// Whether `pos` is anything other than solid rock or the void.
@@ -447,7 +477,7 @@ impl Map {
     }
 
     /// Text rendering: `.` location floor, `=` corridor, `#` wall, `~` deep
-    /// water, `-` shallow water, `,` wet floor, `%` rubble.
+    /// water, `-` shallow water, `,` wet floor, `%` rubble, `O` prop.
     pub fn to_ascii(&self) -> String {
         let walls = self.walls();
         let (min, max) = self.bounds();
@@ -457,6 +487,10 @@ impl Map {
                 let pos = TilePos::new(x, y);
                 if self.rubble.contains_key(&pos) {
                     text.push('%');
+                    continue;
+                }
+                if self.has_prop(pos) {
+                    text.push('O');
                     continue;
                 }
                 text.push(match (self.cover(pos), self.tile(pos)) {
@@ -472,6 +506,38 @@ impl Map {
             text.push('\n');
         }
         text
+    }
+}
+
+/// What can be reached from the entrance at some moment.
+struct Reach {
+    tiles: Grid,
+    locations: Vec<bool>,
+}
+
+impl Reach {
+    fn of(map: &Map) -> Self {
+        let passable = map.passable_grid();
+        Self {
+            locations: map.locations_reached_in(&passable),
+            tiles: passable.fill([map.entrance()]),
+        }
+    }
+
+    /// Whether, now that `blocked` has been put in the way, everything else is
+    /// still reachable. If so, this is brought up to date.
+    fn survives(&mut self, map: &Map, blocked: &[TilePos]) -> bool {
+        // Blocking only ever shrinks what is reachable, so counting is enough:
+        // all that may disappear are the blocked tiles themselves.
+        let lost = blocked.iter().filter(|&&pos| self.tiles.contains(pos)).count();
+        let passable = map.passable_grid();
+        let reached = passable.fill([map.entrance()]);
+        let kept = reached.len() + lost == self.tiles.len()
+            && map.locations_reached_in(&passable) == self.locations;
+        if kept {
+            self.tiles = reached;
+        }
+        kept
     }
 }
 
