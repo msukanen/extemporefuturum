@@ -1,0 +1,387 @@
+//! Map generation: locations of basic shapes joined by corridors.
+//!
+//! This module is plain Rust with no Godot types, so it can be tested without
+//! the engine. A seed and [MapParams] always produce the same [Map].
+
+mod corridor;
+mod shape;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub use shape::Shape;
+
+use crate::rng::{Rng, mix};
+use corridor::{StepCost, route};
+
+/// Most locations a single map can hold.
+pub const MAX_LOCATIONS: u32 = 64;
+
+/// Free tiles kept between the bounding boxes of two locations.
+const LOCATION_GAP: i32 = 4;
+/// How close a corridor may pass to an unrelated location before it costs extra.
+const KEEP_CLEAR: i32 = 2;
+/// How far corridors may stray outside the outermost locations.
+const ROUTE_MARGIN: i32 = 10;
+/// Highest meaningful [MapParams::twist_noise].
+pub const MAX_TWIST_NOISE: u32 = 160;
+
+/// A grid position. In the 3D view `y` runs along the Z axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TilePos {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl TilePos {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    pub const fn offset(self, dx: i32, dy: i32) -> Self {
+        Self::new(self.x + dx, self.y + dy)
+    }
+}
+
+/// A walkable tile. Anything not listed in a map is solid or empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tile {
+    Room,
+    Corridor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub shape: Shape,
+    pub center: TilePos,
+}
+
+impl Location {
+    /// All floor tiles of this location.
+    pub fn cells(&self) -> impl Iterator<Item = TilePos> {
+        let Self { shape, center } = *self;
+        let (half_w, half_h) = shape.half_extent();
+        (-half_h..=half_h).flat_map(move |dy| {
+            (-half_w..=half_w)
+                .filter(move |&dx| shape.contains(dx, dy))
+                .map(move |dx| center.offset(dx, dy))
+        })
+    }
+
+    /// The floor tile corridors lead to.
+    pub fn anchor(&self) -> TilePos {
+        let offset = self.shape.anchor();
+        self.center.offset(offset.x, offset.y)
+    }
+
+    fn crowds(&self, other: &Self) -> bool {
+        let (w, h) = self.shape.half_extent();
+        let (other_w, other_h) = other.shape.half_extent();
+        self.center.x.abs_diff(other.center.x) as i32 <= w + other_w + LOCATION_GAP
+            && self.center.y.abs_diff(other.center.y) as i32 <= h + other_h + LOCATION_GAP
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorridorStyle {
+    Straight,
+    Twisting,
+}
+
+/// A corridor between two locations, given as indices into [Map::locations].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub style: CorridorStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapParams {
+    /// Number of locations, clamped to `1..=MAX_LOCATIONS`.
+    pub locations: u32,
+    /// Chance, out of 100, for each corridor to twist.
+    pub twisting_percent: u32,
+    /// How hard twisting corridors wander, from 0 (hardly at all) to
+    /// [MAX_TWIST_NOISE]. Changing it leaves locations and links as they were.
+    pub twist_noise: u32,
+    /// Corridors added beyond those needed to connect everything.
+    pub extra_loops: u32,
+    /// Corridor width in tiles, at least 1.
+    pub corridor_width: i32,
+}
+
+impl Default for MapParams {
+    fn default() -> Self {
+        Self {
+            locations: 8,
+            twisting_percent: 50,
+            twist_noise: 30,
+            extra_loops: 2,
+            corridor_width: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Map {
+    locations: Vec<Location>,
+    links: Vec<Link>,
+    tiles: BTreeMap<TilePos, Tile>,
+}
+
+impl Map {
+    pub fn generate(seed: u64, params: &MapParams) -> Self {
+        let mut rng = Rng::new(seed);
+        let count = params.locations.clamp(1, MAX_LOCATIONS) as usize;
+        let locations = place_locations(&mut rng, count);
+        let links = plan_links(&mut rng, &locations, params);
+        let tiles = carve(seed, &locations, &links, params);
+        Self { locations, links, tiles }
+    }
+
+    pub fn locations(&self) -> &[Location] {
+        &self.locations
+    }
+
+    pub fn links(&self) -> &[Link] {
+        &self.links
+    }
+
+    /// Every floor tile, in a stable order.
+    pub fn tiles(&self) -> impl Iterator<Item = (TilePos, Tile)> {
+        self.tiles.iter().map(|(&pos, &tile)| (pos, tile))
+    }
+
+    pub fn tile(&self, pos: TilePos) -> Option<Tile> {
+        self.tiles.get(&pos).copied()
+    }
+
+    /// Non-floor tiles touching floor, diagonals included.
+    pub fn walls(&self) -> BTreeSet<TilePos> {
+        self.tiles
+            .keys()
+            .flat_map(|&pos| neighbourhood(pos, 1))
+            .filter(|pos| !self.tiles.contains_key(pos))
+            .collect()
+    }
+
+    /// Smallest and largest coordinates covered by floor or wall.
+    pub fn bounds(&self) -> (TilePos, TilePos) {
+        let (min, max) = extent(self.tiles.keys().copied());
+        (min.offset(-1, -1), max.offset(1, 1))
+    }
+
+    /// Text rendering: `.` location floor, `=` corridor, `#` wall.
+    pub fn to_ascii(&self) -> String {
+        let walls = self.walls();
+        let (min, max) = self.bounds();
+        let mut text = String::new();
+        for y in min.y..=max.y {
+            for x in min.x..=max.x {
+                let pos = TilePos::new(x, y);
+                text.push(match self.tile(pos) {
+                    Some(Tile::Room) => '.',
+                    Some(Tile::Corridor) => '=',
+                    None if walls.contains(&pos) => '#',
+                    None => ' ',
+                });
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// The square of tiles within `radius` of `pos`, itself included.
+fn neighbourhood(pos: TilePos, radius: i32) -> impl Iterator<Item = TilePos> {
+    (-radius..=radius)
+        .flat_map(move |dy| (-radius..=radius).map(move |dx| pos.offset(dx, dy)))
+}
+
+fn extent(positions: impl Iterator<Item = TilePos>) -> (TilePos, TilePos) {
+    positions
+        .fold(None, |found: Option<(TilePos, TilePos)>, p| {
+            let (min, max) = found.unwrap_or((p, p));
+            Some((
+                TilePos::new(min.x.min(p.x), min.y.min(p.y)),
+                TilePos::new(max.x.max(p.x), max.y.max(p.y)),
+            ))
+        })
+        .unwrap_or((TilePos::new(0, 0), TilePos::new(0, 0)))
+}
+
+/// Scatters locations so that none crowds another, widening the area whenever
+/// room runs out.
+fn place_locations(rng: &mut Rng, count: usize) -> Vec<Location> {
+    let mut reach = 9 * (count as f64).sqrt().ceil() as i32;
+    let mut placed: Vec<Location> = Vec::with_capacity(count);
+    let mut failures = 0;
+    while placed.len() < count {
+        let candidate = Location {
+            shape: Shape::random(rng),
+            center: TilePos::new(rng.range(-reach, reach), rng.range(-reach, reach)),
+        };
+        if placed.iter().any(|other| candidate.crowds(other)) {
+            failures += 1;
+            if failures >= 50 {
+                reach += 4;
+                failures = 0;
+            }
+        } else {
+            placed.push(candidate);
+            failures = 0;
+        }
+    }
+    placed
+}
+
+fn distance_squared(a: &Location, b: &Location) -> i64 {
+    let dx = i64::from(a.center.x - b.center.x);
+    let dy = i64::from(a.center.y - b.center.y);
+    dx * dx + dy * dy
+}
+
+/// A minimum spanning tree, which connects everything, plus a few short extra
+/// links to form loops.
+fn plan_links(rng: &mut Rng, locations: &[Location], params: &MapParams) -> Vec<Link> {
+    let count = locations.len();
+    let mut pairs = Vec::new();
+    let mut connected = vec![false; count];
+    connected[0] = true;
+    for _ in 1..count {
+        let nearest = (0..count)
+            .filter(|&a| connected[a])
+            .flat_map(|a| (0..count).map(move |b| (a, b)))
+            .filter(|&(_, b)| !connected[b])
+            .min_by_key(|&(a, b)| (distance_squared(&locations[a], &locations[b]), a, b));
+        if let Some((a, b)) = nearest {
+            connected[b] = true;
+            pairs.push((a.min(b), a.max(b)));
+        }
+    }
+
+    let mut spare: Vec<(usize, usize)> = (0..count)
+        .flat_map(|a| (a + 1..count).map(move |b| (a, b)))
+        .filter(|pair| !pairs.contains(pair))
+        .collect();
+    spare.sort_by_key(|&(a, b)| (distance_squared(&locations[a], &locations[b]), a, b));
+    let mut loops = 0;
+    for pair in spare {
+        if loops == params.extra_loops {
+            break;
+        }
+        if rng.chance(50) {
+            pairs.push(pair);
+            loops += 1;
+        }
+    }
+
+    pairs
+        .into_iter()
+        .map(|(from, to)| {
+            let style = if rng.chance(params.twisting_percent) {
+                CorridorStyle::Twisting
+            } else {
+                CorridorStyle::Straight
+            };
+            Link { from, to, style }
+        })
+        .collect()
+}
+
+/// Lays down location floors, then routes and carves each corridor.
+fn carve(
+    seed: u64,
+    locations: &[Location],
+    links: &[Link],
+    params: &MapParams,
+) -> BTreeMap<TilePos, Tile> {
+    let width = params.corridor_width.max(1);
+    let twist_noise = params.twist_noise.min(MAX_TWIST_NOISE);
+    // Twisting corridors turn more freely the noisier they are.
+    let twist_turn = 30u32.saturating_sub(2 * twist_noise).max(2);
+    // Beyond 100 the noise would start to drown out the penalties that keep
+    // corridors clear of other things, so those grow along with it.
+    let extra_penalty = 2 * twist_noise.saturating_sub(100);
+
+    let mut tiles = BTreeMap::new();
+    // Routes already taken, and the tiles close enough to them that a second
+    // corridor there would merge into a wider one.
+    let mut routes: HashSet<TilePos> = HashSet::new();
+    let mut beside: HashSet<TilePos> = HashSet::new();
+    // Which location owns a tile, and which ones (as a bit set) are near it.
+    let mut owner: HashMap<TilePos, usize> = HashMap::new();
+    let mut near: HashMap<TilePos, u64> = HashMap::new();
+    for (index, location) in locations.iter().enumerate() {
+        for cell in location.cells() {
+            tiles.insert(cell, Tile::Room);
+            owner.insert(cell, index);
+            for close in neighbourhood(cell, KEEP_CLEAR + width - 1) {
+                *near.entry(close).or_default() |= 1 << index;
+            }
+        }
+    }
+
+    let (min, max) = extent(owner.keys().copied());
+    let bounds = (
+        min.offset(-ROUTE_MARGIN, -ROUTE_MARGIN),
+        max.offset(ROUTE_MARGIN, ROUTE_MARGIN),
+    );
+
+    for (number, link) in links.iter().enumerate() {
+        let noise_seed = mix(seed ^ mix(number as u64 + 1));
+        let ends: u64 = (1 << link.from) | (1 << link.to);
+        let path = route(
+            locations[link.from].anchor(),
+            locations[link.to].anchor(),
+            bounds,
+            8,
+            |pos| {
+                if owner.get(&pos).is_some_and(|&o| o == link.from || o == link.to) {
+                    return StepCost { step: 10, turn: 0 };
+                }
+                let intrusion = if near.get(&pos).is_some_and(|&mask| mask & !ends != 0) {
+                    80 + extra_penalty
+                } else {
+                    0
+                };
+                // Following an existing route exactly is slightly cheaper;
+                // running alongside one is discouraged.
+                let base = if routes.contains(&pos) {
+                    8
+                } else if beside.contains(&pos) {
+                    50 + extra_penalty
+                } else {
+                    10
+                };
+                match link.style {
+                    CorridorStyle::Straight => StepCost { step: base + intrusion, turn: 30 },
+                    CorridorStyle::Twisting => StepCost {
+                        step: base + intrusion + noise(noise_seed, pos, 2 * twist_noise),
+                        turn: twist_turn,
+                    },
+                }
+            },
+        );
+        for step in path {
+            routes.insert(step);
+            beside.extend(neighbourhood(step, width));
+            for dy in 0..width {
+                for dx in 0..width {
+                    tiles.entry(step.offset(dx, dy)).or_insert(Tile::Corridor);
+                }
+            }
+        }
+    }
+    tiles
+}
+
+/// Uneven ground for twisting corridors: one random cost below `amplitude` per
+/// 3x3 patch. A different amplitude scales the same pattern.
+fn noise(seed: u64, pos: TilePos, amplitude: u32) -> u32 {
+    let patch_x = pos.x.div_euclid(3) as u32;
+    let patch_y = pos.y.div_euclid(3) as u32;
+    let key = (u64::from(patch_x) << 32) | u64::from(patch_y);
+    let fraction = (mix(seed ^ mix(key)) % 1024) as u32;
+    fraction * amplitude / 1024
+}

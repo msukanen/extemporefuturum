@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="ExtemporeFuturum"
+run/main_scene="res://map_preview.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
 config/icon="res://icon.svg"
 

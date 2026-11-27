@@ -3,6 +3,9 @@
 use godot::prelude::*;
 
 pub mod item;
+pub mod map;
+pub mod rng;
+mod view;
 
 struct ExtemporeFuturum;
 

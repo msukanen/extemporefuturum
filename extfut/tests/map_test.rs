@@ -1,0 +1,159 @@
+use std::collections::HashSet;
+
+use extfut::map::{MAX_TWIST_NOISE, Map, MapParams, Shape, Tile, TilePos};
+use extfut::rng::Rng;
+
+const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+
+/// How many tiles can be walked to from `start`.
+fn reachable(start: TilePos, is_floor: impl Fn(TilePos) -> bool) -> usize {
+    let mut seen = HashSet::from([start]);
+    let mut queue = vec![start];
+    while let Some(pos) = queue.pop() {
+        for (dx, dy) in SIDES {
+            let next = pos.offset(dx, dy);
+            if is_floor(next) && seen.insert(next) {
+                queue.push(next);
+            }
+        }
+    }
+    seen.len()
+}
+
+#[test]
+fn rng_matches_the_splitmix64_reference() {
+    assert_eq!(Rng::new(0).next_u64(), 0xE220_A839_7B1D_CDAF);
+}
+
+#[test]
+fn rng_range_is_inclusive_and_bounded() {
+    let mut rng = Rng::new(7);
+    let seen: HashSet<i32> = (0..500).map(|_| rng.range(-2, 2)).collect();
+    assert_eq!(seen, HashSet::from([-2, -1, 0, 1, 2]));
+}
+
+#[test]
+fn same_seed_gives_same_map() {
+    let params = MapParams::default();
+    assert_eq!(Map::generate(42, &params), Map::generate(42, &params));
+    assert_ne!(Map::generate(42, &params), Map::generate(43, &params));
+}
+
+#[test]
+fn every_shape_is_one_connected_piece_containing_its_anchor() {
+    let mut rng = Rng::new(1);
+    for _ in 0..2000 {
+        let shape = Shape::random(&mut rng);
+        let anchor = shape.anchor();
+        assert!(shape.contains(anchor.x, anchor.y), "{shape:?}");
+        let (w, h) = shape.half_extent();
+        let total = (-h..=h)
+            .flat_map(|y| (-w..=w).map(move |x| (x, y)))
+            .filter(|&(x, y)| shape.contains(x, y))
+            .count();
+        assert_eq!(reachable(anchor, |p| shape.contains(p.x, p.y)), total, "{shape:?}");
+    }
+}
+
+#[test]
+fn all_floor_is_connected() {
+    for seed in 0..200 {
+        let map = Map::generate(seed, &MapParams::default());
+        let start = map.locations()[0].anchor();
+        assert_eq!(
+            reachable(start, |p| map.tile(p).is_some()),
+            map.tiles().count(),
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn locations_are_all_placed_and_kept_apart() {
+    for seed in 0..100 {
+        let map = Map::generate(seed, &MapParams::default());
+        assert_eq!(map.locations().len(), 8);
+        let mut taken = HashSet::new();
+        for location in map.locations() {
+            for cell in location.cells() {
+                assert_eq!(map.tile(cell), Some(Tile::Room));
+                assert!(taken.insert(cell), "overlap at {cell:?}, seed {seed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn walls_enclose_the_floor() {
+    let map = Map::generate(5, &MapParams::default());
+    let walls = map.walls();
+    for (pos, _) in map.tiles() {
+        assert!(!walls.contains(&pos));
+        for (dx, dy) in SIDES {
+            let next = pos.offset(dx, dy);
+            assert!(map.tile(next).is_some() || walls.contains(&next));
+        }
+    }
+}
+
+#[test]
+fn twist_noise_reshapes_corridors_only() {
+    let calm = MapParams { twisting_percent: 100, twist_noise: 0, ..MapParams::default() };
+    let hairy = MapParams { twist_noise: MAX_TWIST_NOISE, ..calm };
+    let (mut calm_tiles, mut hairy_tiles) = (0, 0);
+    for seed in 0..40 {
+        let a = Map::generate(seed, &calm);
+        let b = Map::generate(seed, &hairy);
+        assert_eq!(a.locations(), b.locations(), "seed {seed}");
+        assert_eq!(a.links(), b.links(), "seed {seed}");
+        assert_eq!(reachable(b.locations()[0].anchor(), |p| b.tile(p).is_some()), b.tiles().count());
+        let corridors = |m: &Map| m.tiles().filter(|&(_, t)| t == Tile::Corridor).count();
+        calm_tiles += corridors(&a);
+        hairy_tiles += corridors(&b);
+    }
+    // Wandering routes are longer ones.
+    assert!(hairy_tiles > calm_tiles, "{hairy_tiles} <= {calm_tiles}");
+}
+
+#[test]
+fn corridors_are_never_narrower_than_asked() {
+    for width in 1..=3 {
+        for seed in 0..20 {
+            let params = MapParams { corridor_width: width, ..MapParams::default() };
+            let map = Map::generate(seed, &params);
+            let floor = |p| map.tile(p).is_some();
+            for (pos, _) in map.tiles().filter(|&(_, t)| t == Tile::Corridor) {
+                // Each corridor tile lies in some full width-by-width square.
+                let covered = (0..width).any(|oy| {
+                    (0..width).any(|ox| {
+                        (0..width).all(|dy| {
+                            (0..width).all(|dx| floor(pos.offset(dx - ox, dy - oy)))
+                        })
+                    })
+                });
+                assert!(covered, "thin corridor at {pos:?}, seed {seed}, width {width}");
+            }
+        }
+    }
+}
+
+#[test]
+fn extreme_parameters_still_work() {
+    let lone = Map::generate(3, &MapParams { locations: 0, ..MapParams::default() });
+    assert_eq!(lone.locations().len(), 1);
+    assert!(lone.links().is_empty());
+
+    let crowd = MapParams { locations: 1000, corridor_width: 0, ..MapParams::default() };
+    let big = Map::generate(3, &crowd);
+    assert_eq!(big.locations().len(), 64);
+    let start = big.locations()[0].anchor();
+    assert_eq!(reachable(start, |p| big.tile(p).is_some()), big.tiles().count());
+}
+
+/// Run with `cargo test -p extfut --test map_test -- --nocapture show` to look.
+#[test]
+fn show_a_map() {
+    let text = Map::generate(1, &MapParams::default()).to_ascii();
+    assert!(text.contains('.') && text.contains('=') && text.contains('#'));
+    println!("{text}");
+}
