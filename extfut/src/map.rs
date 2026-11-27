@@ -5,6 +5,7 @@
 
 mod corridor;
 mod shape;
+mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -12,6 +13,7 @@ pub use shape::Shape;
 
 use crate::rng::{Rng, mix};
 use corridor::{StepCost, detours, erase_loops, route};
+use trim::trim;
 
 /// Most locations a single map can hold.
 pub const MAX_LOCATIONS: u32 = 64;
@@ -412,6 +414,7 @@ fn carve(
             }
         }
     }
+    trim(&mut tiles, width);
     tiles
 }
 

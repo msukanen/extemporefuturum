@@ -161,6 +161,63 @@ fn corridors_are_never_narrower_than_asked() {
 }
 
 #[test]
+fn over_wide_corridor_patches_are_rare() {
+    for twist_noise in [30, MAX_TWIST_NOISE] {
+        let params = MapParams { twisting_percent: 100, twist_noise, ..MapParams::default() };
+        let mut patches = 0;
+        for seed in 0..40 {
+            let map = Map::generate(seed, &params);
+            patches += map
+                .tiles()
+                .filter(|&(corner, _)| {
+                    (0..3).all(|dy| {
+                        (0..3).all(|dx| map.tile(corner.offset(dx, dy)) == Some(Tile::Corridor))
+                    })
+                })
+                .count();
+        }
+        // The odd wider pocket is fine: less than one every other map.
+        assert!(patches < 20, "{patches} patches at noise {twist_noise}");
+    }
+}
+
+/// A body as wide as the corridors can walk between all locations.
+#[test]
+fn full_width_passage_joins_all_locations() {
+    for (width, twist_noise) in [1, 2, 3].into_iter().flat_map(|w| [(w, 30), (w, MAX_TWIST_NOISE)]) {
+        for seed in 0..20 {
+            let params = MapParams { corridor_width: width, twist_noise, ..MapParams::default() };
+            let map = Map::generate(seed, &params);
+            // Positions are the lowest corner of the body.
+            let fits = |p: TilePos| {
+                (0..width).all(|dy| (0..width).all(|dx| map.tile(p.offset(dx, dy)).is_some()))
+            };
+            let mut seen = HashSet::new();
+            let mut queue = Vec::new();
+            let start = map.locations()[0].anchor();
+            seen.insert(start);
+            queue.push(start);
+            assert!(fits(start));
+            while let Some(pos) = queue.pop() {
+                for (dx, dy) in SIDES {
+                    let next = pos.offset(dx, dy);
+                    if fits(next) && seen.insert(next) {
+                        queue.push(next);
+                    }
+                }
+            }
+            for location in map.locations() {
+                let anchor = location.anchor();
+                let arrived = (0..width).any(|dy| {
+                    (0..width).any(|dx| seen.contains(&anchor.offset(-dx, -dy)))
+                });
+                assert!(arrived, "cut off {location:?}, seed {seed}, width {width}");
+            }
+        }
+    }
+}
+
+#[test]
 fn extreme_parameters_still_work() {
     let lone = Map::generate(3, &MapParams { locations: 0, ..MapParams::default() });
     assert_eq!(lone.locations().len(), 1);
