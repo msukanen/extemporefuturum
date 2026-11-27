@@ -2,6 +2,8 @@
 
 use godot::prelude::*;
 
+pub mod item;
+
 struct ExtemporeFuturum;
 
 #[gdextension]
