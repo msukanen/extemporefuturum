@@ -1,14 +1,19 @@
 //! Placeholder enemies: they wander about until the player comes near, then give
 //! chase. They do no harm yet.
 //!
+//! Bodies are solid. Who gives way when two press together goes by their
+//! strengths (see [give_way]), and one that cannot be budged stops whoever
+//! pushes at it.
+//!
 //! Like the map, this is plain Rust with no Godot types.
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::body::{BODY_RADIUS, Body};
+use crate::body::{BODY_RADIUS, Body, ease_apart};
 use crate::map::{Map, Tile, TilePos};
 use crate::player::Player;
 use crate::rng::{Rng, mix};
+use crate::strength::{self, give_way};
 
 /// Radius of an enemy's body.
 pub const ENEMY_RADIUS: f32 = BODY_RADIUS;
@@ -26,6 +31,8 @@ pub const LOSE_STEPS: u32 = 18;
 pub const CONTACT: f32 = 0.85;
 /// Most enemies one request can place.
 pub const MAX_ENEMIES: u32 = 64;
+/// The strength of an enemy unless given another.
+pub const ORDINARY_STRENGTH: u32 = 10;
 
 /// Free tiles wanted between enemies when they are placed.
 const SPACING: u32 = 3;
@@ -39,6 +46,10 @@ const EASINGS: u32 = 4;
 /// How long the way to a player standing still is relied on before it is worked
 /// out again, in case something has fallen or been dug since.
 const TRAIL_LASTS: f32 = 0.25;
+/// How far into one that cannot be budged the player may squeeze.
+const SQUEEZE: f32 = 0.02;
+/// Gives strengths their own run of luck, apart from what an enemy does.
+const STRENGTH_STREAM: u64 = 0x5354_5245_4e47_0001;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mood {
@@ -49,6 +60,7 @@ pub enum Mood {
 #[derive(Debug, Clone)]
 pub struct Enemy {
     body: Body,
+    strength: u32,
     mood: Mood,
     rng: Rng,
     /// Direction of the current bout of wandering; zero while standing about.
@@ -62,11 +74,22 @@ impl Enemy {
     pub fn at(pos: TilePos, seed: u64) -> Self {
         Self {
             body: Body::at(pos),
+            strength: ORDINARY_STRENGTH,
             mood: Mood::Wandering,
             rng: Rng::new(seed),
             heading: (0.0, 0.0),
             bout: 0.0,
         }
+    }
+
+    /// The same enemy with another strength, clamped to `1..=MAX_STRENGTH`.
+    pub fn with_strength(mut self, strength: u32) -> Self {
+        self.strength = strength::clamped(strength);
+        self
+    }
+
+    pub const fn strength(&self) -> u32 {
+        self.strength
     }
 
     /// The middle of the body.
@@ -118,6 +141,9 @@ impl Enemy {
     ) {
         let (x, y) = player.position();
         let gap = (x - self.body.x).hypot(y - self.body.y);
+        if gap <= CONTACT {
+            return;
+        }
         // Straight at the player once beside them, and no closer than contact.
         let (goal_x, goal_y, room) = if steps <= 1 {
             (x, y, gap - CONTACT)
@@ -135,9 +161,6 @@ impl Enemy {
             };
             (next.x as f32, next.y as f32, f32::INFINITY)
         };
-        if room <= 0.0 {
-            return;
-        }
         let (dx, dy) = (goal_x - self.body.x, goal_y - self.body.y);
         let length = dx.hypot(dy);
         if length > 0.0 {
@@ -179,7 +202,8 @@ struct Trail {
 
 impl Horde {
     /// Up to `count` enemies on the dry floor of locations other than the first,
-    /// kept apart from each other.
+    /// kept apart from each other. Most are about as strong as a fresh player,
+    /// some feeble and a few brutes.
     pub fn spawn(map: &Map, seed: u64, count: u32) -> Self {
         let entrance = map.locations().first();
         let floor: Vec<TilePos> = map
@@ -205,7 +229,9 @@ impl Horde {
                 pos.x.abs_diff(tile.x).max(pos.y.abs_diff(tile.y)) < SPACING
             });
             if !crowded {
-                enemies.push(Enemy::at(pos, mix(seed ^ mix(attempt + 1))));
+                let own = mix(seed ^ mix(attempt + 1));
+                let strength = random_strength(&mut Rng::new(mix(own ^ STRENGTH_STREAM)));
+                enemies.push(Enemy::at(pos, own).with_strength(strength));
             }
         }
         Self { enemies, trail: None }
@@ -231,9 +257,21 @@ impl Horde {
         }
     }
 
-    /// Lets every enemy act for `seconds`.
-    pub fn update(&mut self, map: &Map, player: &Player, seconds: f32) {
-        if self.enemies.is_empty() || !seconds.is_finite() || seconds <= 0.0 {
+    /// Changes the strength of enemy number `index`. False if there is no such
+    /// enemy.
+    pub fn set_strength(&mut self, index: usize, strength: u32) -> bool {
+        let found = self.enemies.get_mut(index);
+        found.is_some_and(|enemy| {
+            enemy.strength = strength::clamped(strength);
+            true
+        })
+    }
+
+    /// Lets `seconds` pass, with the player walking towards `heading` (see
+    /// [Player::walk]) and every enemy acting. Move the player this way rather
+    /// than on their own, or enemies are no obstacle to them.
+    pub fn update(&mut self, map: &Map, player: &mut Player, heading: (f32, f32), seconds: f32) {
+        if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
         let to = player.tile();
@@ -245,12 +283,16 @@ impl Horde {
         let mut left = seconds.min(MOST);
         while left > 0.0 {
             let slice = left.min(SLICE);
+            let player_was = player.body;
+            let were: Vec<Body> = self.enemies.iter().map(|enemy| enemy.body).collect();
+            player.walk(map, heading.0, heading.1, slice);
             for enemy in &mut self.enemies {
                 enemy.act(map, player, &trail.steps, slice);
             }
             for _ in 0..EASINGS {
-                self.spread_out(map, player);
+                self.jostle(map, player);
             }
+            self.hold_fast(player, player_was, &were);
             left -= slice;
         }
         trail.age += seconds;
@@ -264,45 +306,42 @@ impl Horde {
         self.trail = None;
     }
 
-    /// Eases apart bodies that overlap. The player does not budge.
-    fn spread_out(&mut self, map: &Map, player: &Player) {
-        let (player_x, player_y) = player.position();
-        let width = 2.0 * ENEMY_RADIUS;
+    /// Eases apart bodies that overlap, the weaker giving way the more.
+    fn jostle(&mut self, map: &Map, player: &mut Player) {
+        let strength = player.strength();
         for index in 0..self.enemies.len() {
             let (earlier, rest) = self.enemies.split_at_mut(index);
-            let enemy = &mut rest[0].body;
+            let enemy = &mut rest[0];
             for other in earlier {
-                let other = &mut other.body;
-                if let Some((dx, dy)) = overlap((enemy.x, enemy.y), (other.x, other.y), width) {
-                    enemy.shift(map, dx / 2.0, dy / 2.0);
-                    other.shift(map, -dx / 2.0, -dy / 2.0);
-                }
+                let share = give_way(enemy.strength, other.strength);
+                ease_apart(map, &mut enemy.body, &mut other.body, share, false);
             }
-            if let Some((dx, dy)) = overlap((enemy.x, enemy.y), (player_x, player_y), width) {
-                // In short steps, since an overlap this way can be deep.
-                for _ in 0..4 {
-                    enemy.shift(map, dx / 4.0, dy / 4.0);
-                }
+            let share = give_way(strength, enemy.strength);
+            ease_apart(map, &mut player.body, &mut enemy.body, share, true);
+        }
+    }
+
+    /// Where the player has got further into one they cannot budge, as happens
+    /// with no room to give way, puts both back where they were.
+    fn hold_fast(&mut self, player: &mut Player, player_was: Body, were: &[Body]) {
+        let strength = player.strength();
+        for (enemy, was) in self.enemies.iter_mut().zip(were) {
+            if give_way(enemy.strength, strength) == 0.0
+                && player.body.depth(&enemy.body) > player_was.depth(was).max(SQUEEZE)
+            {
+                player.body = player_was;
+                enemy.body = *was;
             }
         }
     }
 }
 
-/// How far to move a body at `a` for it to be `width` away from one at `b`, if
-/// they are closer than that.
-fn overlap(a: (f32, f32), b: (f32, f32), width: f32) -> Option<(f32, f32)> {
-    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
-    let distance = dx.hypot(dy);
-    if distance >= width {
-        return None;
+fn random_strength(rng: &mut Rng) -> u32 {
+    match rng.range(0, 99) {
+        0..15 => rng.range(2, 3) as u32,
+        15..85 => rng.range(6, 16) as u32,
+        _ => rng.range(30, 45) as u32,
     }
-    // Bodies exactly on top of each other part along `x`.
-    Some(if distance == 0.0 {
-        (width, 0.0)
-    } else {
-        let share = (width - distance) / distance;
-        (dx * share, dy * share)
-    })
 }
 
 /// The passable tiles one step from `pos`. Diagonal steps are only taken where

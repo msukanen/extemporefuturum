@@ -66,6 +66,9 @@ yet.
 | Pursuing footsteps (and splashes) | Chasing | the same, with `Map::cover()` | built |
 | Hit by rocks or swept up | Caught by a hazard | `Map::tick()` against `Enemy::overlaps()` | planned |
 | Attacking, being hit, dying | Fights | - | planned |
+| Shoving and straining (heavier the closer the match) | Pushing against one | `Player::strength()` against `Enemy::strength()` through `give_way()` | built |
+| Dull thud, no give | Pushing one that cannot be budged | `give_way()` of 0 | built |
+| Brushed aside with a yelp | Pushing past one far weaker | `give_way()` of 1 | built |
 
 ## Large props
 

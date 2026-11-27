@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use godot::classes::base_material_3d::{Flags, ShadingMode, Transparency};
+use godot::classes::base_material_3d::{BillboardMode, Flags, ShadingMode, Transparency};
 use godot::classes::camera_3d::ProjectionType;
 use godot::classes::environment::{AmbientSource, BgMode};
+use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
-    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Material, Mesh,
+    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Label3D, Material, Mesh,
     MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, ShaderMaterial,
     SphereMesh, StandardMaterial3D, WorldEnvironment,
 };
@@ -23,8 +24,9 @@ use crate::map::{
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
-use crate::player::{PLAYER_RADIUS, Player};
+use crate::player::{PLAYER_RADIUS, PLAYER_STRENGTH, Player};
 use crate::rng::mix;
+use crate::strength::{MAX_STRENGTH, give_way};
 
 /// Downward tilt of the camera, in degrees. The camera never rotates.
 const CAMERA_PITCH: f32 = 55.0;
@@ -128,6 +130,9 @@ pub struct MapView {
     /// How many enemies to try for.
     #[export]
     enemy_count: u32,
+    /// The player's strength.
+    #[export]
+    player_strength: u32,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
@@ -143,7 +148,7 @@ pub struct MapView {
     prop_materials: Vec<(PropKind, Gd<ShaderMaterial>)>,
     horde: Horde,
     /// A figure for each enemy, in the horde's order.
-    enemy_figures: Vec<Gd<MeshInstance3D>>,
+    enemy_figures: Vec<Figure>,
     /// Paint for wandering and for chasing enemies.
     enemy_paint: Option<[Gd<StandardMaterial3D>; 2]>,
     /// Whether the camera stays on the player.
@@ -192,6 +197,7 @@ impl INode3D for MapView {
             reveal_radius: REVEAL_RADIUS,
             prop_count: PREVIEW_PROPS,
             enemy_count: PREVIEW_ENEMIES,
+            player_strength: PLAYER_STRENGTH,
             horde: Horde::default(),
             enemy_figures: Vec::new(),
             enemy_paint: None,
@@ -241,9 +247,7 @@ impl INode3D for MapView {
         let walking = |key: Key| input.is_physical_key_pressed(key);
         let x = axis(walking(Key::A), walking(Key::D));
         let z = axis(walking(Key::W), walking(Key::S));
-        if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
-            player.walk(map, x, z, delta as f32);
-        }
+        let heading = (x, z);
         let x = axis(input.is_key_pressed(Key::LEFT), input.is_key_pressed(Key::RIGHT));
         let z = axis(input.is_key_pressed(Key::UP), input.is_key_pressed(Key::DOWN));
         if x != 0.0 || z != 0.0 {
@@ -252,8 +256,9 @@ impl INode3D for MapView {
             self.focus += Vector3::new(x, 0.0, z) * (self.zoom * delta as f32);
         }
         self.pass_time(delta);
-        if let (Some(player), Some(map)) = (self.player.as_ref(), self.map.as_ref()) {
-            self.horde.update(map, player, delta as f32);
+        // The enemies take part in the player's walking, being in the way of it.
+        if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
+            self.horde.update(map, player, heading, delta as f32);
         }
         self.place_figures();
         self.place_camera();
@@ -272,6 +277,8 @@ impl INode3D for MapView {
                         Key::KEY_2 => self.set_props(i64::from(self.prop_count) + 4),
                         Key::KEY_3 => self.set_enemies(i64::from(self.enemy_count) - 2),
                         Key::KEY_4 => self.set_enemies(i64::from(self.enemy_count) + 2),
+                        Key::KEY_5 => self.set_strength(i64::from(self.player_strength) - 5),
+                        Key::KEY_6 => self.set_strength(i64::from(self.player_strength) + 5),
                         Key::J => self.set_reveal(self.reveal_radius - 0.5),
                         Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
@@ -358,7 +365,9 @@ impl MapView {
         let pos = TilePos::new(x, y);
         let open = self.map.as_ref().is_some_and(|map| map.is_passable(pos));
         if open {
-            self.player = Some(Player::at(pos));
+            let mut player = Player::at(pos);
+            player.set_strength(self.player_strength);
+            self.player = Some(player);
             self.place_figures();
             self.place_camera();
         }
@@ -458,6 +467,34 @@ impl MapView {
         let moved = self.horde.place(map, index, TilePos::new(x, y));
         self.place_figures();
         moved
+    }
+
+    /// Changes the player's strength, clamped to 1 to [MAX_STRENGTH].
+    #[func]
+    pub fn set_strength(&mut self, strength: i64) {
+        self.player_strength = strength.clamp(1, i64::from(MAX_STRENGTH)) as u32;
+        if let Some(player) = self.player.as_mut() {
+            player.set_strength(self.player_strength);
+        }
+        self.place_figures();
+        self.draw(); // for the help text
+    }
+
+    /// The strength of each enemy, in the order of their positions.
+    #[func]
+    pub fn enemy_strengths(&self) -> Array<i64> {
+        self.horde.enemies().iter().map(|enemy| i64::from(enemy.strength())).collect()
+    }
+
+    /// Changes the strength of enemy number `index`. False if there is no such
+    /// enemy.
+    #[func]
+    pub fn set_enemy_strength(&mut self, index: i64, strength: i64) -> bool {
+        let strength = strength.clamp(1, i64::from(MAX_STRENGTH)) as u32;
+        let found = usize::try_from(index)
+            .is_ok_and(|index| self.horde.set_strength(index, strength));
+        self.place_figures();
+        found
     }
 
     /// Digs once at tile `x`, `y`. False if there is no rubble there.
@@ -816,7 +853,9 @@ impl MapView {
         let map = Map::generate(self.seed as u64, &self.params());
         self.bounds = map.bounds();
         let staying = self.player.filter(|player| player.fits(&map));
-        self.player = Some(staying.unwrap_or_else(|| Player::spawn(&map)));
+        let mut player = staying.unwrap_or_else(|| Player::spawn(&map));
+        player.set_strength(self.player_strength);
+        self.player = Some(player);
         self.map = Some(map);
         self.spawn_enemies();
         self.draw();
@@ -903,6 +942,7 @@ impl MapView {
                  Arrows: pan   wheel: zoom   F: fit the whole map\n\
                  J / K: see-through radius {}\n\
                  1 / 2: props {}   3 / 4: enemies {}\n\
+                 5 / 6: your strength {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
                  V: river {}   N / M: river width {}\n\
@@ -916,6 +956,7 @@ impl MapView {
                 self.reveal_radius,
                 self.prop_count,
                 self.enemy_count,
+                self.player_strength,
                 self.twist_noise,
                 self.twisting_percent,
                 self.pocket_percent,
@@ -973,6 +1014,7 @@ impl MapView {
             let visible = label.is_visible();
             label.set_visible(!visible);
         }
+        self.place_figures(); // the strengths go with the help
     }
 
     fn scale_zoom(&mut self, factor: f32) {
@@ -995,7 +1037,7 @@ impl MapView {
     fn sync_figures(&mut self) {
         while self.enemy_figures.len() > self.horde.enemies().len() {
             if let Some(mut figure) = self.enemy_figures.pop() {
-                figure.queue_free();
+                figure.root.queue_free();
             }
         }
         while self.enemy_figures.len() < self.horde.enemies().len() {
@@ -1004,10 +1046,19 @@ impl MapView {
             mesh.set_top_radius(0.0);
             mesh.set_bottom_radius(ENEMY_RADIUS);
             mesh.set_height(ENEMY_HEIGHT);
-            let mut figure = MeshInstance3D::new_alloc();
-            figure.set_mesh(&mesh);
-            self.base_mut().add_child(&figure);
-            self.enemy_figures.push(figure);
+            let mut cone = MeshInstance3D::new_alloc();
+            cone.set_mesh(&mesh);
+            let mut tag = Label3D::new_alloc();
+            tag.set_billboard_mode(BillboardMode::ENABLED);
+            tag.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
+            tag.set_font_size(64);
+            tag.set_outline_size(16);
+            tag.set_pixel_size(0.008);
+            let mut root = Node3D::new_alloc();
+            root.add_child(&cone);
+            root.add_child(&tag);
+            self.base_mut().add_child(&root);
+            self.enemy_figures.push(Figure { root, cone, tag });
         }
     }
 
@@ -1029,17 +1080,35 @@ impl MapView {
             avatar.set_position(Vector3::new(x, height, y));
         }
 
+        let tagged = self.label.as_ref().is_some_and(|label| label.is_visible());
         // Enemies near the player, with how far off they are.
         let mut near: Vec<(f32, Focus)> = Vec::new();
         for (enemy, figure) in self.horde.enemies().iter().zip(&mut self.enemy_figures) {
             let (ex, ey) = enemy.position();
-            // Enemies are shorter than the player, so sink them less.
-            let height = ENEMY_HEIGHT / 2.0 - sink(enemy.tile()) * ENEMY_HEIGHT / PLAYER_HEIGHT;
-            figure.set_position(Vector3::new(ex, height, ey));
+            // The stronger, the bigger: though never wider than the body.
+            let strong = enemy.strength() as f32;
+            let width = (0.7 + 0.03 * strong).min(1.0);
+            let tall = ENEMY_HEIGHT * (0.6 + 0.04 * strong).min(1.8);
+            // Sunk in water in proportion to its height.
+            let low = sink(enemy.tile()) * tall / PLAYER_HEIGHT;
+            figure.root.set_position(Vector3::new(ex, -low, ey));
+            figure.cone.set_scale(Vector3::new(width, tall / ENEMY_HEIGHT, width));
+            figure.cone.set_position(Vector3::new(0.0, tall / 2.0, 0.0));
             if let Some(paint) = self.enemy_paint.as_ref() {
                 let mood = usize::from(enemy.mood() == Mood::Chasing);
-                figure.set_material_override(&paint[mood].clone().upcast::<Material>());
+                figure.cone.set_material_override(&paint[mood].clone().upcast::<Material>());
             }
+            figure.tag.set_visible(tagged);
+            figure.tag.set_position(Vector3::new(0.0, tall + 0.35, 0.0));
+            figure.tag.set_text(&enemy.strength().to_string());
+            let yields = give_way(enemy.strength(), player.strength());
+            figure.tag.set_modulate(if yields >= 1.0 {
+                Color::from_rgb(0.4, 1.0, 0.4) // no match for the player
+            } else if yields <= 0.0 {
+                Color::from_rgb(1.0, 0.6, 0.1) // not to be budged
+            } else {
+                Color::from_rgb(1.0, 1.0, 1.0)
+            });
             let away = (ex - x).hypot(ey - y);
             if away < ENEMY_NEAR {
                 // The room around one grows as it comes near, not all at once.
@@ -1169,6 +1238,15 @@ impl MapView {
         self.base_mut().add_child(&layer);
         self.label = Some(label);
     }
+}
+
+/// The nodes showing one enemy.
+struct Figure {
+    /// Stands where the enemy does and holds the rest.
+    root: Gd<Node3D>,
+    cone: Gd<MeshInstance3D>,
+    /// Its strength in figures, shown along with the help.
+    tag: Gd<Label3D>,
 }
 
 /// What is on screen to announce what is about to happen.

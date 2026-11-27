@@ -22,10 +22,10 @@ fn gap(enemy: &Enemy, player: &Player) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-/// Runs frames with the player standing still.
-fn wait(horde: &mut Horde, map: &Map, player: &Player, seconds: f32) {
+/// Runs frames with the player standing still, unless shoved.
+fn wait(horde: &mut Horde, map: &Map, player: &mut Player, seconds: f32) {
     for _ in 0..(seconds / FRAME) as u32 {
-        horde.update(map, player, FRAME);
+        horde.update(map, player, (0.0, 0.0), FRAME);
     }
 }
 
@@ -60,10 +60,10 @@ fn enemies_start_apart_on_dry_floor_away_from_the_way_in() {
 #[test]
 fn the_same_seed_brings_the_same_enemies_doing_the_same_things() {
     let map = Map::generate(5, &busy());
-    let player = Player::spawn(&map);
     let run = || {
+        let mut player = Player::spawn(&map);
         let mut horde = Horde::spawn(&map, 9, 10);
-        wait(&mut horde, &map, &player, 5.0);
+        wait(&mut horde, &map, &mut player, 5.0);
         horde.enemies().iter().map(Enemy::position).collect::<Vec<_>>()
     };
     assert_eq!(run(), run());
@@ -83,8 +83,8 @@ fn enemies_never_leave_open_ground() {
             }
             let mut heading = rng.clone();
             let (dx, dy) = (heading.range(-1, 1) as f32, heading.range(-1, 1) as f32);
-            player.walk(&map, dx, dy, FRAME);
-            horde.update(&map, &player, FRAME);
+            horde.update(&map, &mut player, (dx, dy), FRAME);
+            assert!(player.fits(&map), "seed {seed} player at {:?}", player.position());
             for enemy in horde.enemies() {
                 assert!(enemy.fits(&map), "seed {seed} at {:?}", enemy.position());
             }
@@ -97,14 +97,14 @@ fn an_enemy_close_by_foot_comes_for_the_player() {
     let mut tried = 0;
     for seed in 0..60 {
         let map = Map::generate(seed, &busy());
-        let player = Player::spawn(&map);
+        let mut player = Player::spawn(&map);
         let Some(start) = along_the_way(&map, &player, 8) else {
             continue;
         };
         tried += 1;
         let mut horde = Horde::default();
         horde.add(Enemy::at(start, seed));
-        wait(&mut horde, &map, &player, 12.0);
+        wait(&mut horde, &map, &mut player, 12.0);
         let enemy = &horde.enemies()[0];
         assert_eq!(enemy.mood(), Mood::Chasing, "seed {seed}");
         let distance = gap(enemy, &player);
@@ -119,14 +119,14 @@ fn an_enemy_close_by_foot_comes_for_the_player() {
 fn a_far_off_enemy_pays_no_attention() {
     for seed in 0..40 {
         let map = Map::generate(seed, &busy());
-        let player = Player::spawn(&map);
+        let mut player = Player::spawn(&map);
         // Diagonal steps make ways shorter, but never by as much as half.
         let Some(start) = along_the_way(&map, &player, 2 * NOTICE_STEPS as usize + 6) else {
             continue;
         };
         let mut horde = Horde::default();
         horde.add(Enemy::at(start, seed));
-        horde.update(&map, &player, FRAME);
+        horde.update(&map, &mut player, (0.0, 0.0), FRAME);
         assert_eq!(horde.enemies()[0].mood(), Mood::Wandering, "seed {seed}");
     }
 }
@@ -150,8 +150,8 @@ fn the_player_can_outrun_them() {
             if dx.hypot(dy) <= 0.3 {
                 break;
             }
-            player.walk(&map, dx / dx.hypot(dy), dy / dx.hypot(dy), FRAME);
-            horde.update(&map, &player, FRAME);
+            let heading = (dx / dx.hypot(dy), dy / dx.hypot(dy));
+            horde.update(&map, &mut player, heading, FRAME);
         }
     }
     assert_eq!(horde.enemies()[0].mood(), Mood::Wandering);
@@ -161,13 +161,13 @@ fn the_player_can_outrun_them() {
 fn enemies_crowding_the_player_do_not_stack_up() {
     for seed in 0..20 {
         let map = Map::generate(seed, &MapParams::default());
-        let player = Player::spawn(&map);
+        let mut player = Player::spawn(&map);
         let mut horde = Horde::default();
         for steps in 3..8 {
             let start = along_the_way(&map, &player, steps).unwrap();
             horde.add(Enemy::at(start, steps as u64));
         }
-        wait(&mut horde, &map, &player, 8.0);
+        wait(&mut horde, &map, &mut player, 8.0);
         let enemies = horde.enemies();
         for (index, enemy) in enemies.iter().enumerate() {
             assert!(enemy.fits(&map));

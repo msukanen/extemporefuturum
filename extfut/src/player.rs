@@ -5,6 +5,7 @@
 
 use crate::body::{BODY_RADIUS, Body};
 use crate::map::{Cover, Map, TilePos};
+use crate::strength;
 
 /// Radius of the player's body.
 pub const PLAYER_RADIUS: f32 = BODY_RADIUS;
@@ -12,16 +13,29 @@ pub const PLAYER_RADIUS: f32 = BODY_RADIUS;
 pub const WALK_SPEED: f32 = 5.0;
 /// How far from the middle of the body digging reaches.
 pub const DIG_REACH: f32 = 1.0;
+/// The strength a player starts with.
+pub const PLAYER_STRENGTH: u32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Player {
-    body: Body,
+    pub(crate) body: Body,
+    strength: u32,
 }
 
 impl Player {
     /// A player standing in the middle of `pos`.
     pub const fn at(pos: TilePos) -> Self {
-        Self { body: Body::at(pos) }
+        Self { body: Body::at(pos), strength: PLAYER_STRENGTH }
+    }
+
+    /// What settles who gives way when pushing against another.
+    pub const fn strength(&self) -> u32 {
+        self.strength
+    }
+
+    /// Changes the strength, clamped to `1..=MAX_STRENGTH`.
+    pub fn set_strength(&mut self, strength: u32) {
+        self.strength = strength::clamped(strength);
     }
 
     /// A player at the way in: on the dry floor of the first location, as near
@@ -87,7 +101,7 @@ impl Player {
             return false;
         }
         if !self.body.get_clear(map) {
-            *self = Self::spawn(map);
+            self.body = Self::spawn(map).body;
         }
         true
     }

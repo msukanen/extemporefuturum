@@ -9,6 +9,7 @@ pub mod item;
 pub mod map;
 pub mod player;
 pub mod rng;
+pub mod strength;
 mod view;
 
 struct ExtemporeFuturum;

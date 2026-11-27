@@ -70,6 +70,36 @@ impl Body {
         }
     }
 
+    /// Moves by a way no longer than two bodies are wide, in steps short enough
+    /// for [Body::shift].
+    fn nudge(&mut self, map: &Map, dx: f32, dy: f32) {
+        for _ in 0..4 {
+            self.shift(map, dx / 4.0, dy / 4.0);
+        }
+    }
+
+    /// How far this body and `other` reach into each other.
+    pub fn depth(&self, other: &Self) -> f32 {
+        (2.0 * BODY_RADIUS - (self.x - other.x).hypot(self.y - other.y)).max(0.0)
+    }
+
+    /// How far to move this body for it to be clear of `other`, if it is not.
+    fn way_clear_of(&self, other: &Self) -> Option<(f32, f32)> {
+        let (dx, dy) = (self.x - other.x, self.y - other.y);
+        let distance = dx.hypot(dy);
+        let width = 2.0 * BODY_RADIUS;
+        if distance >= width {
+            return None;
+        }
+        // Bodies exactly on top of each other part along `x`.
+        Some(if distance == 0.0 {
+            (width, 0.0)
+        } else {
+            let share = (width - distance) / distance;
+            (dx * share, dy * share)
+        })
+    }
+
     /// Whether the whole body is on passable ground.
     pub fn fits(&self, map: &Map) -> bool {
         map.is_passable(self.tile()) && deepest_overlap(map, self.x, self.y).is_none()
@@ -105,6 +135,36 @@ impl Body {
             *self = Self::at(pos);
         }
         open.is_some()
+    }
+}
+
+/// Eases apart two bodies that overlap. `first` is moved by `share` of what it
+/// takes, and `second` by the rest.
+///
+/// What walls keep one from doing, the other makes up for, but a body with no
+/// part of its own to take is left where it is. `first_makes_up` has `first`
+/// make up for `second` even then.
+pub(crate) fn ease_apart(
+    map: &Map,
+    first: &mut Body,
+    second: &mut Body,
+    share: f32,
+    first_makes_up: bool,
+) {
+    let Some((dx, dy)) = first.way_clear_of(second) else {
+        return;
+    };
+    first.nudge(map, dx * share, dy * share);
+    second.nudge(map, -dx * (1.0 - share), -dy * (1.0 - share));
+    if (first_makes_up || share > 0.0)
+        && let Some((dx, dy)) = first.way_clear_of(second)
+    {
+        first.nudge(map, dx, dy);
+    }
+    if share < 1.0
+        && let Some((dx, dy)) = first.way_clear_of(second)
+    {
+        second.nudge(map, -dx, -dy);
     }
 }
 
