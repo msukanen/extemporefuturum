@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use extfut::map::{MAX_TWIST_NOISE, Map, MapParams, Shape, Tile, TilePos};
+use extfut::map::{
+    DETOUR_THRESHOLD, MAX_TWIST_NOISE, Map, MapParams, Shape, Tile, TilePos,
+};
 use extfut::rng::Rng;
 
 const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
@@ -116,10 +118,31 @@ fn twist_noise_reshapes_corridors_only() {
 }
 
 #[test]
+fn detours_lengthen_corridors_beyond_the_threshold() {
+    let at = |twist_noise| MapParams { twisting_percent: 100, twist_noise, ..MapParams::default() };
+    let (mut threshold, mut highest) = (0, 0);
+    for seed in 0..40 {
+        let corridors = |params| {
+            let map = Map::generate(seed, &params);
+            assert_eq!(
+                reachable(map.locations()[0].anchor(), |p| map.tile(p).is_some()),
+                map.tiles().count(),
+                "seed {seed}"
+            );
+            map.tiles().filter(|&(_, t)| t == Tile::Corridor).count()
+        };
+        threshold += corridors(at(DETOUR_THRESHOLD));
+        highest += corridors(at(MAX_TWIST_NOISE));
+    }
+    // At least a quarter longer overall.
+    assert!(highest * 4 > threshold * 5, "{highest} vs {threshold}");
+}
+
+#[test]
 fn corridors_are_never_narrower_than_asked() {
-    for width in 1..=3 {
+    for (width, twist_noise) in [1, 2, 3].into_iter().flat_map(|w| [(w, 30), (w, MAX_TWIST_NOISE)]) {
         for seed in 0..20 {
-            let params = MapParams { corridor_width: width, ..MapParams::default() };
+            let params = MapParams { corridor_width: width, twist_noise, ..MapParams::default() };
             let map = Map::generate(seed, &params);
             let floor = |p| map.tile(p).is_some();
             for (pos, _) in map.tiles().filter(|&(_, t)| t == Tile::Corridor) {
@@ -148,6 +171,22 @@ fn extreme_parameters_still_work() {
     assert_eq!(big.locations().len(), 64);
     let start = big.locations()[0].anchor();
     assert_eq!(reachable(start, |p| big.tile(p).is_some()), big.tiles().count());
+
+    // Very wide, very noisy corridors between few and many locations.
+    for (seed, locations, corridor_width) in
+        (0..30).flat_map(|s| [(s, 2, 6), (s, 8, 6), (s, 2, 50)])
+    {
+        let params = MapParams {
+            locations,
+            corridor_width,
+            twisting_percent: 100,
+            twist_noise: u32::MAX,
+            ..MapParams::default()
+        };
+        let map = Map::generate(seed, &params);
+        let start = map.locations()[0].anchor();
+        assert_eq!(reachable(start, |p| map.tile(p).is_some()), map.tiles().count());
+    }
 }
 
 /// Run with `cargo test -p extfut --test map_test -- --nocapture show` to look.

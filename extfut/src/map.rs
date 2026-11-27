@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub use shape::Shape;
 
 use crate::rng::{Rng, mix};
-use corridor::{StepCost, route};
+use corridor::{StepCost, detours, erase_loops, route};
 
 /// Most locations a single map can hold.
 pub const MAX_LOCATIONS: u32 = 64;
@@ -24,6 +24,8 @@ const KEEP_CLEAR: i32 = 2;
 const ROUTE_MARGIN: i32 = 10;
 /// Highest meaningful [MapParams::twist_noise].
 pub const MAX_TWIST_NOISE: u32 = 160;
+/// Twist noise above which corridors start taking detours.
+pub const DETOUR_THRESHOLD: u32 = 100;
 
 /// A grid position. In the 3D view `y` runs along the Z axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,7 +104,8 @@ pub struct MapParams {
     /// Chance, out of 100, for each corridor to twist.
     pub twisting_percent: u32,
     /// How hard twisting corridors wander, from 0 (hardly at all) to
-    /// [MAX_TWIST_NOISE]. Changing it leaves locations and links as they were.
+    /// [MAX_TWIST_NOISE]; above [DETOUR_THRESHOLD] they also take detours.
+    /// Changing it leaves locations and links as they were.
     pub twist_noise: u32,
     /// Corridors added beyond those needed to connect everything.
     pub extra_loops: u32,
@@ -301,8 +304,11 @@ fn carve(
     // Twisting corridors turn more freely the noisier they are.
     let twist_turn = 30u32.saturating_sub(2 * twist_noise).max(2);
     // Beyond 100 the noise would start to drown out the penalties that keep
-    // corridors clear of other things, so those grow along with it.
-    let extra_penalty = 2 * twist_noise.saturating_sub(100);
+    // corridors clear of other things, so those grow along with it. Noise alone
+    // stops adding much there too, so twisting corridors also take detours.
+    let excess = twist_noise.saturating_sub(DETOUR_THRESHOLD);
+    let extra_penalty = 6 * excess;
+    let detour_reach = (excess / 5) as i32;
 
     let mut tiles = BTreeMap::new();
     // Routes already taken, and the tiles close enough to them that a second
@@ -331,12 +337,40 @@ fn carve(
     for (number, link) in links.iter().enumerate() {
         let noise_seed = mix(seed ^ mix(number as u64 + 1));
         let ends: u64 = (1 << link.from) | (1 << link.to);
-        let path = route(
-            locations[link.from].anchor(),
-            locations[link.to].anchor(),
-            bounds,
-            8,
-            |pos| {
+        let start = locations[link.from].anchor();
+        let goal = locations[link.to].anchor();
+
+        let mut stops = match link.style {
+            CorridorStyle::Straight => Vec::new(),
+            CorridorStyle::Twisting => detours(
+                &mut Rng::new(mix(noise_seed)),
+                start,
+                goal,
+                detour_reach,
+                |p| {
+                    let (min, max) = bounds;
+                    (min.x..=max.x).contains(&p.x)
+                        && (min.y..=max.y).contains(&p.y)
+                        && !near.contains_key(&p)
+                        && !beside.contains(&p)
+                },
+            ),
+        };
+        stops.push(goal);
+
+        let mut path = vec![start];
+        let mut from = start;
+        for stop in stops {
+            // Keeps this leg from running alongside the corridor's earlier
+            // ones, other than where it carries on from them.
+            let trodden: HashSet<TilePos> = path
+                .iter()
+                .filter(|p| p.x.abs_diff(from.x).max(p.y.abs_diff(from.y)) > width as u32)
+                .flat_map(|&p| neighbourhood(p, width))
+                .collect();
+            // Capped: runs longer than the route margin could leave no path.
+            let min_run = width.min(4) as u8;
+            let leg = route(from, stop, bounds, 8, min_run, |pos| {
                 if owner.get(&pos).is_some_and(|&o| o == link.from || o == link.to) {
                     return StepCost { step: 10, turn: 0 };
                 }
@@ -347,7 +381,9 @@ fn carve(
                 };
                 // Following an existing route exactly is slightly cheaper;
                 // running alongside one is discouraged.
-                let base = if routes.contains(&pos) {
+                let base = if trodden.contains(&pos) {
+                    150 + extra_penalty
+                } else if routes.contains(&pos) {
                     8
                 } else if beside.contains(&pos) {
                     50 + extra_penalty
@@ -361,9 +397,12 @@ fn carve(
                         turn: twist_turn,
                     },
                 }
-            },
-        );
-        for step in path {
+            });
+            path.extend(leg.into_iter().skip(1));
+            from = stop;
+        }
+
+        for step in erase_loops(&path) {
             routes.insert(step);
             beside.extend(neighbourhood(step, width));
             for dy in 0..width {
