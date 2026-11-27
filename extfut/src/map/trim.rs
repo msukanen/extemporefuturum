@@ -1,8 +1,9 @@
 //! Shaves surplus tiles off corridors that ended up wider than asked.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{Tile, TilePos, neighbourhood};
+use crate::rng::mix;
 
 /// Wider corridors are left alone: the checks grow steeply with width, and a
 /// surplus tile matters less.
@@ -18,10 +19,19 @@ const SIDES: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 /// * no pillar is left standing inside open floor.
 ///
 /// Location floors are never touched. Some patches may survive.
-pub(super) fn trim(tiles: &mut BTreeMap<TilePos, Tile>, width: i32) {
+///
+/// Each separate pocket of over-wide patches is also left alone with a chance of
+/// `pocket_percent` out of 100, decided by `seed` and the pocket's position.
+pub(super) fn trim(
+    tiles: &mut BTreeMap<TilePos, Tile>,
+    width: i32,
+    seed: u64,
+    pocket_percent: u32,
+) {
     if width > WIDEST_TRIMMED {
         return;
     }
+    let kept = kept_pockets(tiles, width, seed, pocket_percent);
     loop {
         let corridor: Vec<TilePos> = tiles
             .iter()
@@ -35,7 +45,10 @@ pub(super) fn trim(tiles: &mut BTreeMap<TilePos, Tile>, width: i32) {
             }
             let patch = (0..=width).flat_map(|dy| (0..=width).map(move |dx| corner.offset(dx, dy)));
             for pos in patch {
-                if on_edge(tiles, pos) && remove_if_safe(tiles, pos, width) {
+                if !kept.contains(&pos)
+                    && on_edge(tiles, pos)
+                    && remove_if_safe(tiles, pos, width)
+                {
                     removed = true;
                     break;
                 }
@@ -45,6 +58,42 @@ pub(super) fn trim(tiles: &mut BTreeMap<TilePos, Tile>, width: i32) {
             break;
         }
     }
+}
+
+/// The tiles of the over-wide pockets chosen to survive. Overlapping or
+/// touching patches count as one pocket, which is kept or trimmed as a whole.
+fn kept_pockets(
+    tiles: &BTreeMap<TilePos, Tile>,
+    width: i32,
+    seed: u64,
+    pocket_percent: u32,
+) -> HashSet<TilePos> {
+    let mut left: BTreeSet<TilePos> = tiles
+        .keys()
+        .copied()
+        .filter(|&corner| over_wide(tiles, corner, width))
+        .collect();
+    let mut kept = HashSet::new();
+    while let Some(first) = left.pop_first() {
+        let mut corners = vec![first];
+        let mut checked = 0;
+        while checked < corners.len() {
+            for near in neighbourhood(corners[checked], width) {
+                if left.remove(&near) {
+                    corners.push(near);
+                }
+            }
+            checked += 1;
+        }
+        // A larger percentage keeps the same pockets and then some.
+        let place = (u64::from(first.x as u32) << 32) | u64::from(first.y as u32);
+        if mix(seed ^ mix(place)) % 100 < u64::from(pocket_percent) {
+            kept.extend(corners.into_iter().flat_map(|corner| {
+                (0..=width).flat_map(move |dy| (0..=width).map(move |dx| corner.offset(dx, dy)))
+            }));
+        }
+    }
+    kept
 }
 
 /// Whether a corridor patch larger than `width` starts at `corner`.

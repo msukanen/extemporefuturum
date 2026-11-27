@@ -113,6 +113,11 @@ pub struct MapParams {
     pub extra_loops: u32,
     /// Corridor width in tiles, at least 1.
     pub corridor_width: i32,
+    /// Chance, out of 100, for each spot where corridors come out too wide to
+    /// be left as a wider pocket instead of trimmed. Such spots arise where
+    /// routes double up, mostly at high [MapParams::twist_noise]; this does not
+    /// create new ones.
+    pub pocket_percent: u32,
 }
 
 impl Default for MapParams {
@@ -123,6 +128,7 @@ impl Default for MapParams {
             twist_noise: 30,
             extra_loops: 2,
             corridor_width: 2,
+            pocket_percent: 0,
         }
     }
 }
@@ -414,7 +420,7 @@ fn carve(
             }
         }
     }
-    trim(&mut tiles, width);
+    trim(&mut tiles, width, seed, params.pocket_percent);
     tiles
 }
 

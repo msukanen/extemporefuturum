@@ -181,12 +181,54 @@ fn over_wide_corridor_patches_are_rare() {
     }
 }
 
+#[test]
+fn more_pockets_survive_at_higher_percentages() {
+    let patches = |pocket_percent| {
+        let params = MapParams {
+            twisting_percent: 100,
+            twist_noise: MAX_TWIST_NOISE,
+            pocket_percent,
+            ..MapParams::default()
+        };
+        (0..40)
+            .map(|seed| {
+                let map = Map::generate(seed, &params);
+                assert_eq!(map, Map::generate(seed, &params));
+                assert_eq!(
+                    reachable(map.locations()[0].anchor(), |p| map.tile(p).is_some()),
+                    map.tiles().count(),
+                    "seed {seed}"
+                );
+                map.tiles()
+                    .filter(|&(corner, _)| {
+                        (0..3).all(|dy| {
+                            (0..3).all(|dx| {
+                                map.tile(corner.offset(dx, dy)) == Some(Tile::Corridor)
+                            })
+                        })
+                    })
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    let (none, half, all) = (patches(0), patches(50), patches(100));
+    assert!(none < half && half < all, "{none}, {half}, {all}");
+}
+
 /// A body as wide as the corridors can walk between all locations.
 #[test]
 fn full_width_passage_joins_all_locations() {
-    for (width, twist_noise) in [1, 2, 3].into_iter().flat_map(|w| [(w, 30), (w, MAX_TWIST_NOISE)]) {
+    for (width, twist_noise, pocket_percent) in [1, 2, 3]
+        .into_iter()
+        .flat_map(|w| [(w, 30, 0), (w, MAX_TWIST_NOISE, 0), (w, MAX_TWIST_NOISE, 50)])
+    {
         for seed in 0..20 {
-            let params = MapParams { corridor_width: width, twist_noise, ..MapParams::default() };
+            let params = MapParams {
+                corridor_width: width,
+                twist_noise,
+                pocket_percent,
+                ..MapParams::default()
+            };
             let map = Map::generate(seed, &params);
             // Positions are the lowest corner of the body.
             let fits = |p: TilePos| {

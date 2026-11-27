@@ -38,6 +38,9 @@ pub struct MapView {
     extra_loops: u32,
     #[export]
     corridor_width: i32,
+    /// Chance, out of 100, for each over-wide spot to stay as a pocket.
+    #[export]
+    pocket_percent: u32,
 
     tiles: Option<Gd<Node3D>>,
     camera: Option<Gd<Camera3D>>,
@@ -62,6 +65,7 @@ impl INode3D for MapView {
             twist_noise: defaults.twist_noise,
             extra_loops: defaults.extra_loops,
             corridor_width: defaults.corridor_width,
+            pocket_percent: defaults.pocket_percent,
             tiles: None,
             camera: None,
             label: None,
@@ -105,6 +109,8 @@ impl INode3D for MapView {
                         Key::E => self.adjust_twist(10, 0),
                         Key::Z => self.adjust_twist(0, -10),
                         Key::C => self.adjust_twist(0, 10),
+                        Key::R => self.set_pockets(i64::from(self.pocket_percent) - 10),
+                        Key::T => self.set_pockets(i64::from(self.pocket_percent) + 10),
                         _ => {}
                     }
                 }
@@ -143,6 +149,14 @@ impl MapView {
         self.twisting_percent = percent.clamp(0, 100) as u32;
         self.rebuild();
     }
+
+    /// Changes the share of wider pockets kept, clamped to 0..=100, and redraws
+    /// the same map, keeping the view where it is.
+    #[func]
+    pub fn set_pockets(&mut self, percent: i64) {
+        self.pocket_percent = percent.clamp(0, 100) as u32;
+        self.rebuild();
+    }
 }
 
 impl MapView {
@@ -153,6 +167,7 @@ impl MapView {
             twist_noise: self.twist_noise,
             extra_loops: self.extra_loops,
             corridor_width: self.corridor_width.clamp(1, 6),
+            pocket_percent: self.pocket_percent,
         }
     }
 
@@ -200,12 +215,14 @@ impl MapView {
                 "Seed {}   locations {}   corridors {}\n\
                  Space / Backspace: next / previous seed\n\
                  WASD or arrows: pan   wheel: zoom   F: fit\n\
-                 Q / E: twist noise {}   Z / C: twisting corridors {}%",
+                 Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
+                 R / T: wider pockets kept {}%",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
                 self.twist_noise,
                 self.twisting_percent,
+                self.pocket_percent,
             ));
         }
         self.bounds = map.bounds();
