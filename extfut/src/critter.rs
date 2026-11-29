@@ -1,7 +1,7 @@
 //! Small harmless creatures. They potter about, sidle away from a player who
 //! comes close, and when one gets right up to them bolt for a moment, after
 //! which they have to slow down and can be caught up with. They never strike
-//! back, and a killed one leaves food behind.
+//! back, and a killed one leaves meat behind.
 //!
 //! [Horde::update_with](crate::enemy::Horde::update_with) moves them along with
 //! everyone else. Like the map, this is plain Rust with no Godot types.
@@ -10,7 +10,8 @@ use std::f32::consts::TAU;
 
 use crate::body::{Body, ease_apart};
 use crate::combat::{Blow, Fighter, Stats, Target, clear_between};
-use crate::item::{ItemKind, RAW_MEAT};
+use crate::ground::Pile;
+use crate::item::RAW_MEAT;
 use crate::map::{Cover, Map, TilePos};
 use crate::player::{PLAYER_RADIUS, Player};
 use crate::rng::{Rng, mix};
@@ -35,8 +36,6 @@ pub const WINDED_SPEED: f32 = 1.5;
 pub const SHY_DISTANCE: f32 = 3.5;
 /// One this close sends it bolting, unless it is out of breath.
 pub const BOLT_DISTANCE: f32 = 1.8;
-/// How close to food, middle to middle, the player must come to eat it.
-pub const EATING_REACH: f32 = PLAYER_RADIUS + 0.25;
 /// Most critters one request can place.
 pub const MAX_CRITTERS: u32 = 64;
 
@@ -281,28 +280,12 @@ impl Critter {
     }
 }
 
-/// Something to eat, lying where it was left.
-#[derive(Debug, Clone, Copy)]
-pub struct Food {
-    pub kind: &'static ItemKind,
-    pub at: (f32, f32),
-}
-
-/// Food that has been eaten.
-#[derive(Debug, Clone, Copy)]
-pub struct Meal {
-    pub kind: &'static ItemKind,
-    /// Where it lay.
-    pub at: (f32, f32),
-    /// Hit points it gave back.
-    pub healed: u32,
-}
-
-/// All the critters on a map, and the food left of those killed.
+/// All the critters on a map.
 #[derive(Debug, Clone, Default)]
 pub struct Flock {
     critters: Vec<Critter>,
-    food: Vec<Food>,
+    /// What the killed have left, not yet taken away.
+    remains: Vec<Pile>,
 }
 
 impl Flock {
@@ -335,16 +318,17 @@ impl Flock {
                 critters.push(Critter::at(pos, mix(seed ^ mix(attempt + 1))));
             }
         }
-        Self { critters, food: Vec::new() }
+        Self { critters, remains: Vec::new() }
     }
 
     pub fn critters(&self) -> &[Critter] {
         &self.critters
     }
 
-    /// The food lying about.
-    pub fn food(&self) -> &[Food] {
-        &self.food
+    /// Hands over what those killed since last time have left where they fell,
+    /// to be laid on the [Ground](crate::ground::Ground).
+    pub fn take_remains(&mut self) -> Vec<Pile> {
+        std::mem::take(&mut self.remains)
     }
 
     pub fn add(&mut self, critter: Critter) {
@@ -363,31 +347,10 @@ impl Flock {
         }
     }
 
-    /// Has the player eat whatever food they have come to, if they are hurt.
-    /// The unhurt leave it lying for later.
-    pub fn feed(&mut self, player: &mut Player) -> Vec<Meal> {
-        let mut meals = Vec::new();
-        self.food.retain(|food| {
-            let hurt = player.is_alive() && player.hit_points() < player.stats().hit_points;
-            let eaten = hurt
-                && food.kind.heals() > 0
-                && distance(food.at, player.position()) <= EATING_REACH;
-            if eaten {
-                let healed = player.heal(food.kind.heals());
-                meals.push(Meal { kind: food.kind, at: food.at, healed });
-            }
-            !eaten
-        });
-        meals
-    }
-
     /// Gets critters out of anything they have ended up in. Those with nowhere
-    /// to go are gone, as is any food that has been buried.
+    /// to go are gone.
     pub fn get_clear(&mut self, map: &Map) {
         self.critters.retain_mut(|critter| critter.body.get_clear(map));
-        self.food.retain(|food| {
-            map.is_passable(TilePos::new(food.at.0.round() as i32, food.at.1.round() as i32))
-        });
     }
 
     /// Lets every critter act for a short while.
@@ -466,7 +429,7 @@ impl Flock {
         let at = critter.position();
         if fatal {
             self.critters.remove(index);
-            self.food.push(Food { kind: &RAW_MEAT, at });
+            self.remains.push(Pile::new(&RAW_MEAT, 1, at));
         } else {
             critter.startle();
         }

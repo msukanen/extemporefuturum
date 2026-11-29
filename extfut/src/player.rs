@@ -5,6 +5,8 @@
 
 use crate::body::{BODY_RADIUS, Body};
 use crate::combat::{Fighter, Stats};
+use crate::inventory::{Inventory, Stack};
+use crate::item::ItemKind;
 use crate::map::{Cover, Map, TilePos};
 use crate::strength;
 
@@ -16,15 +18,31 @@ pub const WALK_SPEED: f32 = 5.0;
 pub const DIG_REACH: f32 = 1.0;
 /// The strength a player starts with.
 pub const PLAYER_STRENGTH: u32 = 10;
+/// Grams anyone can carry, on top of what their strength adds.
+pub const CARRY_BASE: u32 = 5_000;
+/// Grams each point of strength adds to what can be carried.
+pub const CARRY_PER_STRENGTH: u32 = 1_000;
 /// What a player starts a fight with, bare-handed.
 pub const PLAYER_STATS: Stats =
     Stats { hit_points: 100, attack: 8, attack_speed: 1.5, melee_range: 0.4 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What came of trying to use an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Used {
+    /// Food, one of which is now gone.
+    Ate { kind: &'static ItemKind, healed: u32 },
+    /// Food, kept for when it is of some good.
+    NotHurt,
+    /// Nothing is to be done with it.
+    Useless,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Player {
     pub(crate) body: Body,
     pub(crate) fighter: Fighter,
     strength: u32,
+    inventory: Inventory,
 }
 
 impl Player {
@@ -34,6 +52,7 @@ impl Player {
             body: Body::at(pos),
             fighter: Fighter::new(PLAYER_STATS),
             strength: PLAYER_STRENGTH,
+            inventory: Inventory::new(),
         }
     }
 
@@ -65,6 +84,55 @@ impl Player {
     /// dead. Returns how many were given back.
     pub fn heal(&mut self, amount: u32) -> u32 {
         self.fighter.heal(amount)
+    }
+
+    /// What they are carrying.
+    pub const fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+
+    /// Grams they can carry, which goes by strength. One grown weaker keeps what
+    /// they have, but can take no more until under this.
+    pub const fn capacity(&self) -> u32 {
+        CARRY_BASE + CARRY_PER_STRENGTH * self.strength
+    }
+
+    /// Takes up as many of `count` items as they can still carry, and returns
+    /// how many that was. The dead take nothing.
+    pub fn pick_up(&mut self, kind: &'static ItemKind, count: u32) -> u32 {
+        if !self.is_alive() {
+            return 0;
+        }
+        let room = self.capacity().saturating_sub(self.inventory.grams());
+        self.inventory.add(kind, count, room)
+    }
+
+    /// Takes up to `count` items out of stack number `index`, for putting down
+    /// (see [Ground::drop_from](crate::ground::Ground::drop_from)) or doing away
+    /// with. The dead hold on to everything.
+    pub fn remove_items(&mut self, index: usize, count: u32) -> Option<Stack> {
+        if !self.is_alive() {
+            return None;
+        }
+        self.inventory.remove(index, count)
+    }
+
+    /// Puts an item from stack number `index` to its use: food gets eaten, if
+    /// they are hurt. `None` if there is no such stack, or they are dead.
+    pub fn use_item(&mut self, index: usize) -> Option<Used> {
+        let kind = self.inventory.stacks().get(index)?.kind();
+        if !self.is_alive() {
+            return None;
+        }
+        Some(if kind.heals() == 0 {
+            Used::Useless
+        } else if self.hit_points() >= self.stats().hit_points {
+            Used::NotHurt
+        } else {
+            self.inventory.remove(index, 1);
+            let healed = self.heal(kind.heals());
+            Used::Ate { kind, healed }
+        })
     }
 
     /// Puts them in the middle of `pos`, as they are.

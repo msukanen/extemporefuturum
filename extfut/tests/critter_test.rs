@@ -2,8 +2,8 @@ mod common;
 
 use extfut::combat::{Blow, Stats, Target};
 use extfut::critter::{
-    BOLT_SPEED, CRITTER_RADIUS, CRITTER_STATS, Critter, EATING_REACH, Flock, POTTER_SPEED,
-    SHY_DISTANCE, Temper, WINDED_SPEED,
+    BOLT_SPEED, CRITTER_RADIUS, CRITTER_STATS, Critter, Flock, POTTER_SPEED, SHY_DISTANCE,
+    Temper, WINDED_SPEED,
 };
 use extfut::enemy::{ENEMY_RADIUS, Enemy, Horde};
 use extfut::item::{Material, RAW_MEAT};
@@ -51,7 +51,7 @@ fn step(map: &Map, player: &mut Player, flock: &mut Flock, heading: (f32, f32)) 
     Horde::default().update_with(map, player, flock, heading, FRAME);
 }
 
-/// Kills a critter beside a player who can reach it, leaving its food there.
+/// Kills a critter beside a player who can reach it, leaving its remains there.
 fn kill_one(map: &Map, player: &mut Player, at: TilePos) -> Flock {
     let mut flock = lone(at, 7);
     let mut horde = Horde::default();
@@ -230,75 +230,26 @@ fn anything_that_fights_back_takes_the_blows_first() {
     let (enemy, critter) = (Target::Enemy, Target::Critter);
     assert_eq!(targets, [enemy, enemy, critter, critter]);
     assert!(horde.enemies().is_empty() && flock.critters().is_empty());
-    assert_eq!(flock.food().len(), 1);
+    assert_eq!(flock.take_remains().len(), 1);
 }
 
 #[test]
-fn a_killed_critter_leaves_food() {
+fn a_killed_critter_leaves_meat() {
     let (map, middle) = open_ground(5);
     let mut player = Player::at(middle);
-    let flock = kill_one(&map, &mut player, middle.offset(2, 0));
+    let mut flock = kill_one(&map, &mut player, middle.offset(2, 0));
     assert!(flock.critters().is_empty());
-    let [food] = flock.food() else {
-        panic!("{:?}", flock.food());
+    let remains = flock.take_remains();
+    let [meat] = remains.as_slice() else {
+        panic!("{remains:?}");
     };
-    assert_eq!(food.kind.name(), RAW_MEAT.name());
-    assert_eq!(food.at, (middle.x as f32 + 2.0, middle.y as f32));
-    assert!(food.kind.heals() > 0);
-    assert_eq!(food.kind.materials()[0].material, Material::Meat);
-}
-
-#[test]
-fn food_is_eaten_only_by_the_hurt_who_come_to_it() {
-    let (map, middle) = open_ground(5);
-    let heals = RAW_MEAT.heals();
-    let mut player = Player::at(middle);
-    let mut flock = kill_one(&map, &mut player, middle.offset(2, 0));
-
-    // Hurt, but not there yet.
-    player.hurt(heals + 5);
-    assert!(apart(player.position(), flock.food()[0].at) > EATING_REACH);
-    assert!(flock.feed(&mut player).is_empty());
-    // There, but unhurt.
-    player.set_stats(PLAYER_STATS);
-    player.move_to(middle.offset(2, 0));
-    assert!(flock.feed(&mut player).is_empty());
-    assert_eq!(flock.food().len(), 1);
-
-    player.hurt(heals + 5);
-    let meals = flock.feed(&mut player);
-    assert_eq!(meals.len(), 1);
-    assert_eq!(meals[0].healed, heals);
-    assert_eq!(player.hit_points(), PLAYER_STATS.hit_points - 5);
-    assert!(flock.food().is_empty());
-    assert!(flock.feed(&mut player).is_empty());
-
-    // Never past what they started with, and no good to the dead.
-    player.move_to(middle);
-    let mut flock = kill_one(&map, &mut player, middle);
-    player.set_stats(PLAYER_STATS);
-    player.hurt(1);
-    assert_eq!(flock.feed(&mut player)[0].healed, 1);
-    assert_eq!(player.hit_points(), PLAYER_STATS.hit_points);
-    let mut flock = kill_one(&map, &mut player, middle);
-    player.hurt(u32::MAX);
-    assert!(flock.feed(&mut player).is_empty());
-    assert_eq!(player.heal(10), 0);
-    assert!(!player.is_alive());
-}
-
-#[test]
-fn walking_to_the_food_gets_it_eaten() {
-    let (map, middle) = open_ground(7);
-    let mut player = Player::at(middle);
-    let mut flock = kill_one(&map, &mut player, middle.offset(2, 0));
-    player.hurt(50);
-    for _ in 0..60 {
-        step(&map, &mut player, &mut flock, (1.0, 0.0));
-        flock.feed(&mut player);
-    }
-    assert!(flock.food().is_empty());
-    assert_eq!(player.hit_points(), PLAYER_STATS.hit_points - 50 + RAW_MEAT.heals());
+    assert_eq!(*meat.kind, RAW_MEAT);
+    assert_eq!(meat.count, 1);
+    assert_eq!(meat.at, (middle.x as f32 + 2.0, middle.y as f32));
+    assert!(meat.kind.heals() > 0);
+    assert_eq!(meat.kind.materials()[0].material, Material::Meat);
+    // Handed over only once.
+    assert!(flock.take_remains().is_empty());
 }
 
 #[test]
@@ -436,7 +387,7 @@ fn bodies_do_not_end_up_inside_each_other() {
 }
 
 #[test]
-fn buried_ones_get_clear_and_buried_food_is_lost() {
+fn buried_ones_get_clear() {
     let mut buried = 0;
     for seed in 0..40 {
         let params = MapParams {
@@ -449,20 +400,12 @@ fn buried_ones_get_clear_and_buried_food_is_lost() {
             continue;
         };
         let tiles = threat.tiles().to_vec();
-        // Food where the rocks are about to land, and food well clear of them.
-        let mut player = Player::at(tiles[0]);
-        let doomed = kill_one(&map, &mut player, tiles[0]);
-        assert_eq!(doomed.food().len(), 1);
-        let mut both = doomed.clone();
         for (n, &pos) in tiles.iter().enumerate() {
-            both.add(Critter::at(pos, n as u64));
             flock.add(Critter::at(pos, n as u64));
         }
         map.tick(1);
         buried += tiles.iter().filter(|&&pos| !map.is_passable(pos)).count();
-        both.get_clear(&map);
         flock.get_clear(&map);
-        assert!(both.food().is_empty(), "seed {seed}");
         assert!(flock.critters().iter().all(|c| c.fits(&map)), "seed {seed}");
     }
     assert!(buried > 20, "{buried}");

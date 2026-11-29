@@ -57,7 +57,8 @@ yet.
 | Unarmed hit | The player's blow lands | a `Blow` at `Target::Enemy` or `Target::Critter` | built |
 | Swing at thin air | Trying to strike with nothing in range | `Horde::fight_with()` while attacking, no blow | suggested |
 | Death of the player | Hit points run out | `Blow::fatal` with `Target::Player` | built |
-| Eating (munch, then a content sigh) | Food gives hit points back | a `Meal` from `Flock::feed()` | built |
+| Eating (munch, then a content sigh) | Food gives hit points back | `Used::Ate` from `Player::use_item()` | built |
+| Not hungry grunt, or "what do I do with this?" | Using an item to no effect | `Used::NotHurt`, `Used::Useless` | built |
 | Weapons (swing and hit, by kind) | Fights, once there is equipment | - | planned |
 
 ## Enemies
@@ -86,7 +87,7 @@ yet.
 | Panting | Out of breath after bolting | `Temper::Winded` | built |
 | Yelp | The player's blow lands on it | a `Blow` at `Target::Critter` | built |
 | Death squeak | It is killed | `Blow::fatal` with `Target::Critter` | built |
-| Soft plop | Food drops where it fell | `Flock::food()` gaining an entry | built |
+| Soft plop | Meat drops where it fell | `Flock::take_remains()` | built |
 
 ## Large props
 
@@ -99,7 +100,11 @@ yet.
 
 | Sound | When | Hook | Status |
 |---|---|---|---|
-| Pick up, drop (by material) | Handling items | `ItemKind::materials()` | suggested |
+| Pick up (by material) | Walking onto items | a `Pickup` from `Ground::collect()`; `ItemKind::materials()` | built |
+| Put down (by material and weight) | Dropping items | `Ground::drop_from()`; `ItemKind::grams()` | built |
+| Strained grunt | Too heavy to take along | a `Pickup` with `left` over | built |
+| Rummaging, buckles | Opening and closing the inventory | `MapView::toggle_inventory()` | built |
+| Clank, creak and jingle of a load | Walking heavily laden | `Inventory::grams()` against `Player::capacity()` | suggested |
 | Salvage and smelting | Crafting | `ItemKind::materials()` | planned |
 | Treasure map unfolding | Reading a map | - | suggested |
 

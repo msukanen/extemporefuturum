@@ -13,7 +13,7 @@ use godot::classes::{
     INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Label3D, Material, Mesh,
     MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
     ShaderMaterial,
-    SphereMesh, StandardMaterial3D, TorusMesh, WorldEnvironment,
+    SphereMesh, StandardMaterial3D, StyleBoxFlat, TorusMesh, WorldEnvironment,
 };
 use godot::builtin::Side;
 use godot::global::{Key, MouseButton};
@@ -21,15 +21,17 @@ use godot::obj::Inherits;
 use godot::prelude::*;
 
 use crate::combat::{Blow, Target};
-use crate::critter::{Flock, MAX_CRITTERS, Meal, Temper};
+use crate::critter::{Flock, MAX_CRITTERS, Temper};
 use crate::cutaway::{self, Focus};
 use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
+use crate::ground::{Ground, MAX_SCATTERED, Pickup};
+use crate::item::{ItemKind, Material as Stuff};
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
-use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player};
+use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 
@@ -74,7 +76,11 @@ const PREVIEW_ENEMIES: u32 = 6;
 const ENEMY_HEIGHT: f32 = 1.0;
 /// Critters the preview asks for to begin with.
 const PREVIEW_CRITTERS: u32 = 8;
-/// The room kept in sight around a critter or food near the player.
+/// Piles of loose items the preview asks for to begin with.
+const PREVIEW_ITEMS: u32 = 40;
+/// Most stacks the inventory lists at once.
+const LISTED_STACKS: usize = 16;
+/// The room kept in sight around a critter or item near the player.
 const SMALL_REVEAL: f32 = 0.8;
 /// Size of the bar showing what a hurt critter has left.
 const SMALL_BAR_WIDTH: f32 = 0.45;
@@ -91,6 +97,8 @@ const FLOAT_RISE: f32 = 0.9;
 const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
 /// Likewise for critters.
 const CRITTER_STREAM: u64 = 0x4352_4954_5445_0001;
+/// Likewise for loose items.
+const LOOT_STREAM: u64 = 0x4c4f_4f54_0000_0001;
 const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
 /// Props the preview asks for to begin with.
 const PREVIEW_PROPS: u32 = 16;
@@ -158,6 +166,9 @@ pub struct MapView {
     /// How many critters to try for.
     #[export]
     critter_count: u32,
+    /// How many piles of loose items to try for.
+    #[export]
+    item_count: u32,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
@@ -181,8 +192,15 @@ pub struct MapView {
     critter_figures: Vec<CritterFigure>,
     /// Paint for calm, bolting and winded critters.
     critter_paint: Option<[Gd<StandardMaterial3D>; 3]>,
-    /// A figure for each bit of food lying about.
-    food_figures: Vec<Gd<MeshInstance3D>>,
+    ground: Ground,
+    /// A figure for each pile of items, in the ground's order, with the height
+    /// of its middle.
+    item_figures: Vec<(Gd<MeshInstance3D>, f32)>,
+    /// The list of what the player carries.
+    inventory_panel: Option<Gd<Label>>,
+    inventory_open: bool,
+    /// The stack picked out in the inventory.
+    selected: usize,
     /// A ring on the floor marking how far the player's blows land.
     reach_ring: Option<Gd<MeshInstance3D>>,
     /// Whether the player is trying to strike.
@@ -245,7 +263,12 @@ impl INode3D for MapView {
             flock: Flock::default(),
             critter_figures: Vec::new(),
             critter_paint: None,
-            food_figures: Vec::new(),
+            item_count: PREVIEW_ITEMS,
+            ground: Ground::default(),
+            item_figures: Vec::new(),
+            inventory_panel: None,
+            inventory_open: false,
+            selected: 0,
             reach_ring: None,
             attacking: false,
             floaters: Vec::new(),
@@ -276,6 +299,7 @@ impl INode3D for MapView {
         self.add_lighting();
         self.add_camera();
         self.add_label();
+        self.add_inventory_panel();
         self.add_avatar();
         self.add_reach_ring();
         self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(figure_paint));
@@ -298,6 +322,8 @@ impl INode3D for MapView {
         let heading = (x, z);
         let x = axis(input.is_key_pressed(Key::LEFT), input.is_key_pressed(Key::RIGHT));
         let z = axis(input.is_key_pressed(Key::UP), input.is_key_pressed(Key::DOWN));
+        // Up and down pick from the inventory while it is open.
+        let z = if self.choosing() { 0.0 } else { z };
         if x != 0.0 || z != 0.0 {
             // Panning lets go of the player.
             self.following = false;
@@ -306,16 +332,23 @@ impl INode3D for MapView {
         self.pass_time(delta);
         self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT);
         // The others take part in the player's walking, being in the way of it.
-        let (mut blows, mut meals) = (Vec::new(), Vec::new());
+        let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             let delta = delta as f32;
             self.horde.update_with(map, player, &mut self.flock, heading, delta);
             blows = self.horde.fight_with(map, player, &mut self.flock, self.attacking, delta);
-            meals = self.flock.feed(player);
+            for remains in self.flock.take_remains() {
+                self.ground.put(remains);
+                changed = true;
+            }
+            pickups = self.ground.collect(map, player);
         }
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
-        self.show_meals(&meals);
+        if changed || pickups.iter().any(|pickup| pickup.taken > 0) {
+            self.sync_items();
+        }
+        self.show_pickups(&pickups);
         self.place_figures();
         self.place_camera();
     }
@@ -324,7 +357,15 @@ impl INode3D for MapView {
         let event = match event.try_cast::<InputEventKey>() {
             Ok(key) => {
                 if key.is_pressed() && !key.is_echo() {
+                    if self.choosing()
+                        && self.inventory_key(key.get_keycode(), key.is_shift_pressed())
+                    {
+                        return;
+                    }
                     match key.get_keycode() {
+                        Key::I => self.toggle_inventory(),
+                        Key::KEY_9 => self.set_loose_items(i64::from(self.item_count) - 10),
+                        Key::KEY_0 => self.set_loose_items(i64::from(self.item_count) + 10),
                         Key::SPACE => self.show_seed(self.seed.wrapping_add(1)),
                         Key::BACKSPACE => self.show_seed(self.seed.wrapping_sub(1)),
                         Key::F => self.fit_view(),
@@ -411,7 +452,7 @@ impl MapView {
     /// Where the player is, in tiles.
     #[func]
     pub fn player_position(&self) -> Vector2 {
-        self.player.map_or(Vector2::ZERO, |player| {
+        self.player.as_ref().map_or(Vector2::ZERO, |player| {
             let (x, y) = player.position();
             Vector2::new(x, y)
         })
@@ -424,7 +465,7 @@ impl MapView {
         let pos = TilePos::new(x, y);
         let open = self.map.as_ref().is_some_and(|map| map.is_passable(pos));
         if open {
-            let mut player = self.player.unwrap_or_else(|| Player::at(pos));
+            let mut player = self.player.take().unwrap_or_else(|| Player::at(pos));
             player.move_to(pos);
             player.set_strength(self.player_strength);
             self.player = Some(player);
@@ -557,8 +598,7 @@ impl MapView {
         found
     }
 
-    /// Changes the critters asked for and puts them on the map afresh, doing
-    /// away with any food lying about.
+    /// Changes the critters asked for and puts them on the map afresh.
     #[func]
     pub fn set_critters(&mut self, count: i64) {
         self.critter_count = count.clamp(0, i64::from(MAX_CRITTERS)) as u32;
@@ -607,16 +647,104 @@ impl MapView {
         moved
     }
 
-    /// Where food lies, in tiles.
+    /// Changes the piles of loose items asked for and scatters them afresh,
+    /// doing away with whatever else lay about.
     #[func]
-    pub fn food_positions(&self) -> Array<Vector2> {
-        self.flock.food().iter().map(|food| Vector2::new(food.at.0, food.at.1)).collect()
+    pub fn set_loose_items(&mut self, count: i64) {
+        self.item_count = count.clamp(0, i64::from(MAX_SCATTERED)) as u32;
+        self.scatter_items();
+        self.draw(); // for the help text
+    }
+
+    /// Where the piles of items lie, in tiles.
+    #[func]
+    pub fn item_positions(&self) -> Array<Vector2> {
+        self.ground.piles().iter().map(|pile| Vector2::new(pile.at.0, pile.at.1)).collect()
+    }
+
+    /// What is in each pile, as "count name", in the order of their positions.
+    #[func]
+    pub fn item_names(&self) -> Array<GString> {
+        self.ground
+            .piles()
+            .iter()
+            .map(|pile| GString::from(&format!("{} {}", pile.count, pile.kind.name())))
+            .collect()
+    }
+
+    /// The stacks the player carries, as "count name".
+    #[func]
+    pub fn carried_stacks(&self) -> Array<GString> {
+        self.player
+            .iter()
+            .flat_map(|player| player.inventory().stacks())
+            .map(|stack| GString::from(&format!("{} {}", stack.count(), stack.kind().name())))
+            .collect()
+    }
+
+    /// What the player's load weighs, in grams.
+    #[func]
+    pub fn carried_grams(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| i64::from(player.inventory().grams()))
+    }
+
+    /// What the player can carry, in grams.
+    #[func]
+    pub fn capacity_grams(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| i64::from(player.capacity()))
+    }
+
+    /// Shows or hides the list of what the player carries.
+    #[func]
+    pub fn toggle_inventory(&mut self) {
+        self.inventory_open = !self.inventory_open;
+        self.place_figures();
+    }
+
+    /// Has the player use an item from stack number `index`, eating it if it is
+    /// food and they are hurt.
+    #[func]
+    pub fn use_item(&mut self, index: i64) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let Some(used) = usize::try_from(index).ok().and_then(|index| player.use_item(index))
+        else {
+            return;
+        };
+        let at = player.position();
+        let plain = Color::from_rgb(0.85, 0.85, 0.85);
+        match used {
+            Used::Ate { kind, healed } => {
+                godot_print!("You eat the {} (+{healed}).", kind.name());
+                self.float(at, &format!("+{healed}"), Color::from_rgb(0.4, 1.0, 0.45), 80);
+            }
+            Used::NotHurt => self.float(at, "not hurt", plain, 64),
+            Used::Useless => self.float(at, "no use for that", plain, 64),
+        }
+        self.place_figures();
+    }
+
+    /// Has the player drop one item from stack number `index` at their feet, or
+    /// the whole stack. False if there was nothing to drop.
+    #[func]
+    pub fn drop_item(&mut self, index: i64, all: bool) -> bool {
+        let (Some(player), Ok(index)) = (self.player.as_mut(), usize::try_from(index)) else {
+            return false;
+        };
+        let count = if all { u32::MAX } else { 1 };
+        let dropped = self.ground.drop_from(player, index, count);
+        if dropped {
+            self.sync_items();
+            self.place_figures();
+        }
+        dropped
     }
 
     /// What the player has left; none once they are dead.
     #[func]
     pub fn player_hit_points(&self) -> i64 {
-        self.player.map_or(0, |player| i64::from(player.hit_points()))
+        self.player.as_ref().map_or(0, |player| i64::from(player.hit_points()))
     }
 
     /// What each enemy has left, in the order of their positions.
@@ -625,8 +753,9 @@ impl MapView {
         self.horde.enemies().iter().map(|enemy| i64::from(enemy.hit_points())).collect()
     }
 
-    /// Starts the player over at the way in, unhurt, with the enemies and
-    /// critters put back afresh. The map stays as it is.
+    /// Starts the player over at the way in, unhurt and empty-handed, with the
+    /// enemies, critters and loose items put back afresh. The map stays as it
+    /// is.
     #[func]
     pub fn respawn(&mut self) {
         let Some(map) = self.map.as_ref() else {
@@ -638,6 +767,7 @@ impl MapView {
         self.clear_floaters();
         self.spawn_enemies();
         self.spawn_critters();
+        self.scatter_items();
         self.place_camera();
         self.draw(); // for the help text
     }
@@ -966,7 +1096,7 @@ impl MapView {
                 (height <= self.heap_height(left)).then_some(pos)
             });
         if let Some(pos) = hit {
-            if self.player.is_some_and(|player| player.can_reach(pos)) {
+            if self.player.as_ref().is_some_and(|player| player.can_reach(pos)) {
                 self.dig(pos.x, pos.y);
             } else {
                 godot_print!("That rubble is out of reach.");
@@ -999,7 +1129,7 @@ impl MapView {
     fn rebuild(&mut self) {
         let map = Map::generate(self.seed as u64, &self.params());
         self.bounds = map.bounds();
-        let staying = self.player.filter(|player| player.is_alive() && player.fits(&map));
+        let staying = self.player.take().filter(|player| player.is_alive() && player.fits(&map));
         let mut player = staying.unwrap_or_else(|| Player::spawn(&map));
         player.set_strength(self.player_strength);
         self.player = Some(player);
@@ -1007,6 +1137,7 @@ impl MapView {
         self.clear_floaters();
         self.spawn_enemies();
         self.spawn_critters();
+        self.scatter_items();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -1083,7 +1214,7 @@ impl MapView {
         self.base_mut().add_child(&holder);
         self.tiles = Some(holder);
 
-        let stats = self.player.map_or(PLAYER_STATS, |player| player.stats());
+        let stats = self.player.as_ref().map_or(PLAYER_STATS, Player::stats);
         if let Some(label) = self.label.as_mut() {
             label.set_text(&format!(
                 "Seed {}   locations {}   corridors {}\n\
@@ -1094,7 +1225,8 @@ impl MapView {
                  1 / 2: props {}   3 / 4: enemies {}\n\
                  5 / 6: your strength {}   7 / 8: critters {}\n\
                  Right mouse (hold): strike the nearest enemy or critter in range\n\
-                 Enter: start over   Walk onto food to eat it when hurt\n\
+                 Enter: start over   Walk onto things to pick them up\n\
+                 I: inventory   9 / 0: piles of loose items {}\n\
                  attack {}, {} blows a second, range {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
@@ -1111,6 +1243,7 @@ impl MapView {
                 self.enemy_count,
                 self.player_strength,
                 self.critter_count,
+                self.item_count,
                 stats.attack,
                 stats.attack_speed,
                 stats.melee_range,
@@ -1201,7 +1334,118 @@ impl MapView {
         self.place_figures();
     }
 
-    /// Makes as many figures as there are critters and bits of food.
+    /// Scatters loose items about the map afresh, with figures to match.
+    fn scatter_items(&mut self) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        let seed = mix(self.seed as u64 ^ LOOT_STREAM);
+        self.ground = Ground::scatter(map, seed, self.item_count);
+        self.sync_items();
+        self.place_figures();
+    }
+
+    /// Makes the figures of the items afresh, as they differ from kind to kind.
+    fn sync_items(&mut self) {
+        for (mut figure, _) in self.item_figures.drain(..) {
+            figure.queue_free();
+        }
+        let figures: Vec<_> =
+            self.ground.piles().iter().map(|pile| item_figure(pile.kind)).collect();
+        for (figure, _) in &figures {
+            self.base_mut().add_child(figure);
+        }
+        self.item_figures = figures;
+    }
+
+    /// Whether the keys for picking from the inventory are in force.
+    fn choosing(&self) -> bool {
+        self.inventory_open && self.player.as_ref().is_some_and(Player::is_alive)
+    }
+
+    /// Acts on a key meant for the inventory. False if it was not.
+    fn inventory_key(&mut self, key: Key, shift: bool) -> bool {
+        let stacks = self.player.as_ref().map_or(0, |p| p.inventory().stacks().len());
+        match key {
+            Key::UP => self.selected = self.selected.saturating_sub(1),
+            Key::DOWN => self.selected = (self.selected + 1).min(stacks.saturating_sub(1)),
+            Key::ENTER => self.use_item(self.selected as i64),
+            Key::DELETE => {
+                self.drop_item(self.selected as i64, shift);
+            }
+            _ => return false,
+        }
+        self.place_figures();
+        true
+    }
+
+    /// Writes out what the player carries, if the list is open.
+    fn list_inventory(&mut self) {
+        let (Some(panel), Some(player)) = (self.inventory_panel.as_mut(), self.player.as_ref())
+        else {
+            return;
+        };
+        panel.set_visible(self.inventory_open);
+        let stacks = player.inventory().stacks();
+        self.selected = self.selected.min(stacks.len().saturating_sub(1));
+        let mut lines = vec![
+            "Inventory   (I: close)".to_string(),
+            format!("Carrying {}", load(player)),
+            String::new(),
+        ];
+        if stacks.is_empty() {
+            lines.push("Nothing at all.".to_string());
+        }
+        // As many as fit, with the picked one among them.
+        let first = self
+            .selected
+            .saturating_sub(LISTED_STACKS / 2)
+            .min(stacks.len().saturating_sub(LISTED_STACKS));
+        if first > 0 {
+            lines.push(format!("    ... {first} more above"));
+        }
+        for (index, stack) in stacks.iter().enumerate().skip(first).take(LISTED_STACKS) {
+            let kind = stack.kind();
+            let mark = if index == self.selected { ">" } else { "   " };
+            let count = if kind.stacks() {
+                format!("   {} of {}", stack.count(), kind.stack_limit())
+            } else {
+                String::new()
+            };
+            let food = if kind.heals() > 0 { "   (food)" } else { "" };
+            lines.push(format!(
+                "{mark} {}{count}   {}{food}",
+                kind.name(),
+                kilograms(stack.grams())
+            ));
+        }
+        let below = stacks.len().saturating_sub(first + LISTED_STACKS);
+        if below > 0 {
+            lines.push(format!("    ... {below} more below"));
+        }
+        lines.push(String::new());
+        lines.push("Up / Down: choose   Enter: eat".to_string());
+        lines.push("Delete: drop one   Shift + Delete: drop the stack".to_string());
+        panel.set_text(&lines.join("\n"));
+    }
+
+    /// Tells what was picked up, and what was too heavy to.
+    fn show_pickups(&mut self, pickups: &[Pickup]) {
+        for pickup in pickups {
+            let name = pickup.kind.name();
+            if pickup.taken > 0 {
+                let text = format!("+{} {name}", pickup.taken);
+                self.float(pickup.at, &text, Color::from_rgb(0.95, 0.95, 1.0), 56);
+                godot_print!("You pick up {} {name}.", pickup.taken);
+            }
+            if pickup.left > 0 {
+                self.float(pickup.at, "too heavy", Color::from_rgb(1.0, 0.6, 0.2), 56);
+                godot_print!("{} {name} is more than you can carry.", pickup.left);
+            }
+        }
+    }
+
+    /// Makes as many figures as there are critters.
     fn sync_small_figures(&mut self) {
         while self.critter_figures.len() > self.flock.critters().len() {
             if let Some(mut figure) = self.critter_figures.pop() {
@@ -1212,16 +1456,6 @@ impl MapView {
             let figure = CritterFigure::new();
             self.base_mut().add_child(&figure.root);
             self.critter_figures.push(figure);
-        }
-        while self.food_figures.len() > self.flock.food().len() {
-            if let Some(mut figure) = self.food_figures.pop() {
-                figure.queue_free();
-            }
-        }
-        while self.food_figures.len() < self.flock.food().len() {
-            let figure = food_figure();
-            self.base_mut().add_child(&figure);
-            self.food_figures.push(figure);
         }
     }
 
@@ -1267,7 +1501,7 @@ impl MapView {
     /// Puts the player's and the enemies' figures where they are, and keeps the
     /// player and the enemies near them in sight.
     fn place_figures(&mut self) {
-        let (Some(player), Some(map)) = (self.player, self.map.as_ref()) else {
+        let (Some(player), Some(map)) = (self.player.as_ref(), self.map.as_ref()) else {
             return;
         };
         // How low a figure sits when wading or swimming.
@@ -1295,7 +1529,7 @@ impl MapView {
             } else {
                 "You are dead. Press Enter to start over.".to_string()
             };
-            status.set_text(&text);
+            status.set_text(&format!("{text}     Carrying {}", load(player)));
         }
 
         let tagged = self.label.as_ref().is_some_and(|label| label.is_visible());
@@ -1345,7 +1579,7 @@ impl MapView {
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Critters and food come after the enemies, there being only so many
+        // Critters and items come after the enemies, there being only so many
         // places that can be kept in sight.
         let mut small: Vec<(f32, Focus)> = Vec::new();
         let mut keep_in_sight = |(sx, sy): (f32, f32)| {
@@ -1384,13 +1618,18 @@ impl MapView {
             ));
             keep_in_sight((cx, cy));
         }
-        for (food, figure) in self.flock.food().iter().zip(&mut self.food_figures) {
-            let (fx, fy) = food.at;
-            let tile = TilePos::new(fx.round() as i32, fy.round() as i32);
+        for (pile, (figure, height)) in self.ground.piles().iter().zip(&mut self.item_figures) {
+            let tile = pile.tile();
+            // Out of sight under rubble.
+            let buried = !map.is_passable(tile);
+            figure.set_visible(!buried);
             // Afloat, if it lies in water.
             let low = if map.cover(tile).is_some_and(Cover::is_water) { WATER_DROP } else { 0.0 };
-            figure.set_position(Vector3::new(fx, 0.08 - low, fy));
-            keep_in_sight(food.at);
+            let (px, py) = pile.at;
+            figure.set_position(Vector3::new(px, *height - low, py));
+            if !buried {
+                keep_in_sight(pile.at);
+            }
         }
         small.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -1405,10 +1644,11 @@ impl MapView {
         for material in self.wall_material.iter_mut().chain(props) {
             cutaway::reveal(material, &foci);
         }
+        self.list_inventory();
     }
 
     fn place_camera(&mut self) {
-        if let (true, Some(player)) = (self.following, self.player) {
+        if let (true, Some(player)) = (self.following, self.player.as_ref()) {
             let (x, y) = player.position();
             self.focus = Vector3::new(x, 0.0, y);
         }
@@ -1523,24 +1763,12 @@ impl MapView {
                 match blow.target {
                     Target::Player => godot_print!("You die."),
                     Target::Enemy => godot_print!("An enemy falls."),
-                    Target::Critter => godot_print!("A critter drops, leaving food."),
+                    Target::Critter => godot_print!("A critter drops, leaving meat."),
                 }
             }
         }
         if blows.iter().any(|blow| blow.fatal) {
             self.sync_figures();
-            self.sync_small_figures();
-        }
-    }
-
-    /// Tells what eating gave back, and takes away the food eaten.
-    fn show_meals(&mut self, meals: &[Meal]) {
-        for meal in meals {
-            let text = format!("+{}", meal.healed);
-            self.float(meal.at, &text, Color::from_rgb(0.4, 1.0, 0.45), 80);
-            godot_print!("You eat the {} (+{}).", meal.kind.name(), meal.healed);
-        }
-        if !meals.is_empty() {
             self.sync_small_figures();
         }
     }
@@ -1584,6 +1812,24 @@ impl MapView {
         for mut floater in self.floaters.drain(..) {
             floater.label.queue_free();
         }
+    }
+
+    fn add_inventory_panel(&mut self) {
+        let mut style = StyleBoxFlat::new_gd();
+        style.set_bg_color(Color::from_rgba(0.03, 0.03, 0.05, 0.82));
+        style.set_content_margin_all(12.0);
+        let mut panel = Label::new_alloc();
+        panel.add_theme_stylebox_override("normal", &style);
+        panel.set_visible(false);
+        let mut layer = CanvasLayer::new_alloc();
+        layer.add_child(&panel);
+        // In the top right corner, opposite the help.
+        panel.set_anchors_and_offsets_preset(LayoutPreset::TOP_RIGHT);
+        panel.set_h_grow_direction(GrowDirection::BEGIN);
+        panel.set_offset(Side::RIGHT, -10.0);
+        panel.set_offset(Side::TOP, 8.0);
+        self.base_mut().add_child(&layer);
+        self.inventory_panel = Some(panel);
     }
 
     fn add_lighting(&mut self) {
@@ -1688,15 +1934,56 @@ impl CritterFigure {
     }
 }
 
-/// A bit of food lying on the floor.
-fn food_figure() -> Gd<MeshInstance3D> {
-    let mut mesh = BoxMesh::new_gd();
-    mesh.set_size(Vector3::new(0.34, 0.14, 0.22));
-    mesh.set_material(&figure_paint((0.9, 0.28, 0.34)));
+/// A weight in grams, as kilograms.
+fn kilograms(grams: u32) -> String {
+    format!("{:.2} kg", f64::from(grams) / 1000.0)
+}
+
+/// What the player carries against what they can.
+fn load(player: &Player) -> String {
+    format!(
+        "{} of {}",
+        kilograms(player.inventory().grams()),
+        kilograms(player.capacity())
+    )
+}
+
+/// A pile of items lying on the floor, and the height of its middle. The shape
+/// and colour go by what it is mostly made of.
+fn item_figure(kind: &ItemKind) -> (Gd<MeshInstance3D>, f32) {
+    let stuff = kind.materials().first().map(|part| part.material);
+    let color = match stuff {
+        Some(Stuff::Meat) => (0.9, 0.28, 0.34),
+        Some(Stuff::Iron) => (0.36, 0.4, 0.5),
+        Some(Stuff::Brass) => (0.98, 0.62, 0.08),
+        Some(Stuff::Wood) => (0.45, 0.26, 0.1),
+        Some(Stuff::Leather) => (0.3, 0.12, 0.1),
+        None => (0.82, 0.82, 0.86),
+    };
+    let size = match stuff {
+        Some(Stuff::Wood) => Vector3::new(0.55, 0.09, 0.16),
+        Some(Stuff::Leather) => Vector3::new(0.42, 0.05, 0.1),
+        Some(Stuff::Brass) => Vector3::new(0.16, 0.1, 0.16),
+        None => Vector3::new(0.18, 0.14, 0.18),
+        _ => Vector3::new(0.32, 0.14, 0.22),
+    };
+    // What does not stack is bulky, and stands as a drum.
+    let (mesh, height): (Gd<PrimitiveMesh>, f32) = if kind.stacks() {
+        let mut mesh = BoxMesh::new_gd();
+        mesh.set_size(size);
+        (mesh.upcast(), size.y)
+    } else {
+        let mut mesh = CylinderMesh::new_gd();
+        mesh.set_top_radius(0.3);
+        mesh.set_bottom_radius(0.22);
+        mesh.set_height(0.36);
+        (mesh.upcast(), 0.36)
+    };
     let mut figure = MeshInstance3D::new_alloc();
     figure.set_mesh(&mesh);
+    figure.set_material_override(&figure_paint(color).upcast::<Material>());
     figure.set_rotation_degrees(Vector3::new(0.0, 30.0, 0.0));
-    figure
+    (figure, height / 2.0)
 }
 
 /// Paint for something that moves or lies about. Walls cut away from sight still

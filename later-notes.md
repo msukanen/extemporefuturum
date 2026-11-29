@@ -16,8 +16,7 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
 
 ## Critters and food
 
-* Food is eaten where it lies, as soon as someone hurt walks onto it, however
-  little they are missing. Carrying it for later needs an inventory.
+* Eating takes a whole item, however little is missing, and takes no time.
 * Raw meat does as well as anything cooked would. Cooking, spoiling and getting
   sick are open.
 * Critters leave only meat. Hide, bone and such for crafting would be further
@@ -28,6 +27,24 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
   player.
 * Critters killed stay gone until the map is populated afresh.
 * A critter notices only what it can see, with nothing about noise or sneaking.
+
+## Inventory and loose items
+
+* A load costs nothing in speed or stamina, and one grown weaker keeps
+  everything. Being heavily laden or over the limit could slow and tire.
+* Everything walked onto is picked up. Once there is more junk about, a say in
+  what to take (or a key to take it) may be wanted.
+* Only weight limits what fits. Bulk, bags and containers are open.
+* A pack cannot be sorted, nor stacks split or merged by hand.
+* Equipment never stacks (`ItemKind::new` without `stacking()`), and there is
+  nowhere to wear or wield anything yet.
+* Items of one kind are all alike. Wear, quality or spoiling would make them
+  differ, and then differing ones must not share a stack.
+* The dead keep their things; there is no dropping them or getting them back.
+* Items under fallen rocks wait to be dug out, and those flooded stay put. A
+  river could carry things off.
+* Loose items are scattered at random, as a stand-in for placed finds and
+  treasure. Value (`ItemKind::value()`) has no use yet.
 
 ## How much a flood warning reveals
 

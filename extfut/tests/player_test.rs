@@ -18,7 +18,7 @@ fn open_ground(map: &Map, pos: TilePos) -> bool {
     (-1..=1).all(|dy| (-1..=1).all(|dx| map.is_passable(pos.offset(dx, dy))))
 }
 
-fn moved(from: Player, to: Player) -> f32 {
+fn moved(from: &Player, to: &Player) -> f32 {
     let (a, b) = (from.position(), to.position());
     (b.0 - a.0).hypot(b.1 - a.1)
 }
@@ -75,14 +75,14 @@ fn diagonals_are_no_faster() {
     let start = Player::at(map.entrance());
     assert!(open_ground(&map, start.tile()));
     for (dx, dy) in [(1.0, 0.0), (1.0, 1.0), (-1.0, 1.0), (5.0, -5.0)] {
-        let mut player = start;
+        let mut player = start.clone();
         player.walk(&map, dx, dy, 0.1);
-        assert!((moved(start, player) - WALK_SPEED * 0.1).abs() < 0.001);
+        assert!((moved(&start, &player) - WALK_SPEED * 0.1).abs() < 0.001);
     }
     // Half a push goes half as far.
-    let mut player = start;
+    let mut player = start.clone();
     player.walk(&map, 0.5, 0.0, 0.1);
-    assert!((moved(start, player) - WALK_SPEED * 0.05).abs() < 0.001);
+    assert!((moved(&start, &player) - WALK_SPEED * 0.05).abs() < 0.001);
 }
 
 #[test]
@@ -103,10 +103,10 @@ fn water_slows_the_player_the_more_the_deeper() {
             })
             .expect("no open ground of this kind");
         let start = Player::at(spot);
-        let mut player = start;
+        let mut player = start.clone();
         player.walk(&map, 1.0, 0.0, 0.05);
         let pace = player.pace(&map);
-        assert!((moved(start, player) - WALK_SPEED * pace * 0.05).abs() < 0.001, "{wanted:?}");
+        assert!((moved(&start, &player) - WALK_SPEED * pace * 0.05).abs() < 0.001, "{wanted:?}");
         paces.push((wanted, pace));
     }
     assert_eq!(paces[0].1, 1.0);
