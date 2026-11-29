@@ -9,6 +9,7 @@ pub enum Material {
     Brass,
     Wood,
     Leather,
+    Meat,
 }
 
 /// A quantity of one [Material].
@@ -39,11 +40,23 @@ pub struct ItemKind {
     name: &'static str,
     value: u32,
     materials: &'static [MaterialAmount],
+    heals: u32,
 }
 
 impl ItemKind {
     pub const fn new(name: &'static str, value: u32, materials: &'static [MaterialAmount]) -> Self {
-        Self { name, value, materials }
+        Self { name, value, materials, heals: 0 }
+    }
+
+    /// The same kind of item, edible and giving back `hit_points`.
+    pub const fn nourishing(mut self, hit_points: u32) -> Self {
+        self.heals = hit_points;
+        self
+    }
+
+    /// Hit points eating it gives back; zero for what is not food.
+    pub const fn heals(&self) -> u32 {
+        self.heals
     }
 
     pub const fn name(&self) -> &'static str {
@@ -63,3 +76,7 @@ impl ItemKind {
 
 /// The humble spoon.
 pub const SPOON: ItemKind = ItemKind::new("spoon", 1, &[MaterialAmount::new(Material::Iron, 40)]);
+
+/// What a critter leaves behind.
+pub const RAW_MEAT: ItemKind =
+    ItemKind::new("raw meat", 2, &[MaterialAmount::new(Material::Meat, 250)]).nourishing(15);

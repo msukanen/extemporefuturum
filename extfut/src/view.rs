@@ -20,7 +20,8 @@ use godot::global::{Key, MouseButton};
 use godot::obj::Inherits;
 use godot::prelude::*;
 
-use crate::combat::Blow;
+use crate::combat::{Blow, Target};
+use crate::critter::{Flock, MAX_CRITTERS, Meal, Temper};
 use crate::cutaway::{self, Focus};
 use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::map::{
@@ -71,6 +72,13 @@ const ENEMY_REVEAL: f32 = 1.2;
 /// Enemies the preview asks for to begin with.
 const PREVIEW_ENEMIES: u32 = 6;
 const ENEMY_HEIGHT: f32 = 1.0;
+/// Critters the preview asks for to begin with.
+const PREVIEW_CRITTERS: u32 = 8;
+/// The room kept in sight around a critter or food near the player.
+const SMALL_REVEAL: f32 = 0.8;
+/// Size of the bar showing what a hurt critter has left.
+const SMALL_BAR_WIDTH: f32 = 0.45;
+const SMALL_BAR_HEIGHT: f32 = 0.08;
 /// Size of the bar showing what a hurt enemy has left.
 const BAR_WIDTH: f32 = 0.7;
 const BAR_HEIGHT: f32 = 0.11;
@@ -81,6 +89,8 @@ const FLOAT_TIME: f32 = 0.7;
 const FLOAT_RISE: f32 = 0.9;
 /// Gives enemies their own run of luck, apart from the map's.
 const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
+/// Likewise for critters.
+const CRITTER_STREAM: u64 = 0x4352_4954_5445_0001;
 const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
 /// Props the preview asks for to begin with.
 const PREVIEW_PROPS: u32 = 16;
@@ -145,6 +155,9 @@ pub struct MapView {
     /// The player's strength.
     #[export]
     player_strength: u32,
+    /// How many critters to try for.
+    #[export]
+    critter_count: u32,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
@@ -163,11 +176,18 @@ pub struct MapView {
     enemy_figures: Vec<Figure>,
     /// Paint for wandering and for chasing enemies.
     enemy_paint: Option<[Gd<StandardMaterial3D>; 2]>,
+    flock: Flock,
+    /// A figure for each critter, in the flock's order.
+    critter_figures: Vec<CritterFigure>,
+    /// Paint for calm, bolting and winded critters.
+    critter_paint: Option<[Gd<StandardMaterial3D>; 3]>,
+    /// A figure for each bit of food lying about.
+    food_figures: Vec<Gd<MeshInstance3D>>,
     /// A ring on the floor marking how far the player's blows land.
     reach_ring: Option<Gd<MeshInstance3D>>,
     /// Whether the player is trying to strike.
     attacking: bool,
-    /// Figures of damage done, still on their way up.
+    /// Texts, such as damage done, still on their way up.
     floaters: Vec<Floater>,
     /// The player's hit points, shown at all times.
     status: Option<Gd<Label>>,
@@ -221,6 +241,11 @@ impl INode3D for MapView {
             horde: Horde::default(),
             enemy_figures: Vec::new(),
             enemy_paint: None,
+            critter_count: PREVIEW_CRITTERS,
+            flock: Flock::default(),
+            critter_figures: Vec::new(),
+            critter_paint: None,
+            food_figures: Vec::new(),
             reach_ring: None,
             attacking: false,
             floaters: Vec::new(),
@@ -253,12 +278,10 @@ impl INode3D for MapView {
         self.add_label();
         self.add_avatar();
         self.add_reach_ring();
-        self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(|(r, g, b)| {
-            let mut paint = StandardMaterial3D::new_gd();
-            paint.set_albedo(Color::from_rgb(r, g, b));
-            paint.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
-            paint
-        }));
+        self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(figure_paint));
+        self.critter_paint = Some(
+            [(0.55, 0.76, 0.36), (0.88, 1.0, 0.68), (0.34, 0.47, 0.25)].map(figure_paint),
+        );
         self.add_cutaways();
         self.show_seed(self.seed);
     }
@@ -282,14 +305,17 @@ impl INode3D for MapView {
         }
         self.pass_time(delta);
         self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT);
-        // The enemies take part in the player's walking, being in the way of it.
-        let mut blows = Vec::new();
+        // The others take part in the player's walking, being in the way of it.
+        let (mut blows, mut meals) = (Vec::new(), Vec::new());
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
-            self.horde.update(map, player, heading, delta as f32);
-            blows = self.horde.fight(map, player, self.attacking, delta as f32);
+            let delta = delta as f32;
+            self.horde.update_with(map, player, &mut self.flock, heading, delta);
+            blows = self.horde.fight_with(map, player, &mut self.flock, self.attacking, delta);
+            meals = self.flock.feed(player);
         }
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
+        self.show_meals(&meals);
         self.place_figures();
         self.place_camera();
     }
@@ -309,6 +335,8 @@ impl INode3D for MapView {
                         Key::KEY_4 => self.set_enemies(i64::from(self.enemy_count) + 2),
                         Key::KEY_5 => self.set_strength(i64::from(self.player_strength) - 5),
                         Key::KEY_6 => self.set_strength(i64::from(self.player_strength) + 5),
+                        Key::KEY_7 => self.set_critters(i64::from(self.critter_count) - 2),
+                        Key::KEY_8 => self.set_critters(i64::from(self.critter_count) + 2),
                         Key::J => self.set_reveal(self.reveal_radius - 0.5),
                         Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
@@ -529,6 +557,62 @@ impl MapView {
         found
     }
 
+    /// Changes the critters asked for and puts them on the map afresh, doing
+    /// away with any food lying about.
+    #[func]
+    pub fn set_critters(&mut self, count: i64) {
+        self.critter_count = count.clamp(0, i64::from(MAX_CRITTERS)) as u32;
+        self.spawn_critters();
+        self.draw(); // for the help text
+    }
+
+    /// Where the critters are, in tiles.
+    #[func]
+    pub fn critter_positions(&self) -> Array<Vector2> {
+        self.flock
+            .critters()
+            .iter()
+            .map(|critter| {
+                let (x, y) = critter.position();
+                Vector2::new(x, y)
+            })
+            .collect()
+    }
+
+    /// What each critter has left, in the order of their positions.
+    #[func]
+    pub fn critter_hit_points(&self) -> Array<i64> {
+        self.flock.critters().iter().map(|critter| i64::from(critter.hit_points())).collect()
+    }
+
+    /// The temper of each critter by name, in the order of their positions.
+    #[func]
+    pub fn critter_tempers(&self) -> Array<GString> {
+        self.flock
+            .critters()
+            .iter()
+            .map(|critter| GString::from(&format!("{:?}", critter.temper())))
+            .collect()
+    }
+
+    /// Moves critter number `index` to the middle of tile `x`, `y`. False if
+    /// there is no such critter or the tile cannot be stood on.
+    #[func]
+    pub fn place_critter(&mut self, index: i64, x: i32, y: i32) -> bool {
+        let (Some(map), Ok(index)) = (self.map.as_ref(), usize::try_from(index)) else {
+            return false;
+        };
+        let moved = self.flock.place(map, index, TilePos::new(x, y));
+        self.place_figures();
+        moved
+    }
+
+    /// Where food lies, in tiles.
+    #[func]
+    pub fn food_positions(&self) -> Array<Vector2> {
+        self.flock.food().iter().map(|food| Vector2::new(food.at.0, food.at.1)).collect()
+    }
+
     /// What the player has left; none once they are dead.
     #[func]
     pub fn player_hit_points(&self) -> i64 {
@@ -541,8 +625,8 @@ impl MapView {
         self.horde.enemies().iter().map(|enemy| i64::from(enemy.hit_points())).collect()
     }
 
-    /// Starts the player over at the way in, unhurt, with the enemies put back
-    /// afresh. The map stays as it is.
+    /// Starts the player over at the way in, unhurt, with the enemies and
+    /// critters put back afresh. The map stays as it is.
     #[func]
     pub fn respawn(&mut self) {
         let Some(map) = self.map.as_ref() else {
@@ -553,6 +637,7 @@ impl MapView {
         self.player = Some(player);
         self.clear_floaters();
         self.spawn_enemies();
+        self.spawn_critters();
         self.place_camera();
         self.draw(); // for the help text
     }
@@ -718,7 +803,9 @@ impl MapView {
                 player.get_clear(map);
             }
             self.horde.get_clear(map);
+            self.flock.get_clear(map);
             self.sync_figures();
+            self.sync_small_figures();
             self.draw();
             self.show_warning();
         }
@@ -919,6 +1006,7 @@ impl MapView {
         self.map = Some(map);
         self.clear_floaters();
         self.spawn_enemies();
+        self.spawn_critters();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -1004,8 +1092,9 @@ impl MapView {
                  Arrows: pan   wheel: zoom   F: fit the whole map\n\
                  J / K: see-through radius {}\n\
                  1 / 2: props {}   3 / 4: enemies {}\n\
-                 5 / 6: your strength {}\n\
-                 Right mouse (hold): strike the nearest enemy in range   Enter: start over\n\
+                 5 / 6: your strength {}   7 / 8: critters {}\n\
+                 Right mouse (hold): strike the nearest enemy or critter in range\n\
+                 Enter: start over   Walk onto food to eat it when hurt\n\
                  attack {}, {} blows a second, range {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
@@ -1021,6 +1110,7 @@ impl MapView {
                 self.prop_count,
                 self.enemy_count,
                 self.player_strength,
+                self.critter_count,
                 stats.attack,
                 stats.attack_speed,
                 stats.melee_range,
@@ -1098,6 +1188,41 @@ impl MapView {
         self.horde = Horde::spawn(map, seed, self.enemy_count);
         self.sync_figures();
         self.place_figures();
+    }
+
+    /// Puts the critters on the map afresh, with figures to match.
+    fn spawn_critters(&mut self) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        let seed = mix(self.seed as u64 ^ CRITTER_STREAM);
+        self.flock = Flock::spawn(map, seed, self.critter_count);
+        self.sync_small_figures();
+        self.place_figures();
+    }
+
+    /// Makes as many figures as there are critters and bits of food.
+    fn sync_small_figures(&mut self) {
+        while self.critter_figures.len() > self.flock.critters().len() {
+            if let Some(mut figure) = self.critter_figures.pop() {
+                figure.root.queue_free();
+            }
+        }
+        while self.critter_figures.len() < self.flock.critters().len() {
+            let figure = CritterFigure::new();
+            self.base_mut().add_child(&figure.root);
+            self.critter_figures.push(figure);
+        }
+        while self.food_figures.len() > self.flock.food().len() {
+            if let Some(mut figure) = self.food_figures.pop() {
+                figure.queue_free();
+            }
+        }
+        while self.food_figures.len() < self.flock.food().len() {
+            let figure = food_figure();
+            self.base_mut().add_child(&figure);
+            self.food_figures.push(figure);
+        }
     }
 
     /// Makes as many enemy figures as there are enemies.
@@ -1220,13 +1345,61 @@ impl MapView {
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Critters and food come after the enemies, there being only so many
+        // places that can be kept in sight.
+        let mut small: Vec<(f32, Focus)> = Vec::new();
+        let mut keep_in_sight = |(sx, sy): (f32, f32)| {
+            let away = (sx - x).hypot(sy - y);
+            if away < ENEMY_NEAR {
+                let radius = SMALL_REVEAL * (ENEMY_NEAR - away).min(1.0);
+                small.push((away, Focus { position: Vector3::new(sx, 0.0, sy), radius }));
+            }
+        };
+        for (critter, figure) in self.flock.critters().iter().zip(&mut self.critter_figures) {
+            let (cx, cy) = critter.position();
+            let low = sink(critter.tile()) * 0.4;
+            figure.root.set_position(Vector3::new(cx, -low, cy));
+            // Facing the way it goes, or went last.
+            let (dx, dy) = critter.heading();
+            if (dx, dy) != (0.0, 0.0) {
+                figure.model.set_rotation(Vector3::new(0.0, dx.atan2(dy), 0.0));
+            }
+            if let Some(paint) = self.critter_paint.as_ref() {
+                let which = match critter.temper() {
+                    Temper::Pottering | Temper::Wary => 0,
+                    Temper::Bolting => 1,
+                    Temper::Winded => 2,
+                };
+                for part in &mut figure.parts {
+                    part.set_material_override(&paint[which].clone().upcast::<Material>());
+                }
+            }
+            let share = critter.hit_points() as f32 / critter.stats().hit_points as f32;
+            figure.bar.set_visible(share < 1.0);
+            figure.fill.set_scale(Vector3::new(share, 1.0, 1.0));
+            figure.fill.set_position(Vector3::new(
+                SMALL_BAR_WIDTH * (share - 1.0) / 2.0,
+                0.0,
+                0.0,
+            ));
+            keep_in_sight((cx, cy));
+        }
+        for (food, figure) in self.flock.food().iter().zip(&mut self.food_figures) {
+            let (fx, fy) = food.at;
+            let tile = TilePos::new(fx.round() as i32, fy.round() as i32);
+            // Afloat, if it lies in water.
+            let low = if map.cover(tile).is_some_and(Cover::is_water) { WATER_DROP } else { 0.0 };
+            figure.set_position(Vector3::new(fx, 0.08 - low, fy));
+            keep_in_sight(food.at);
+        }
+        small.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         // None of it when seeing through is turned off.
         let mut foci = Vec::new();
         if self.reveal_radius > 0.0 {
             let position = Vector3::new(x, 0.0, y);
             foci.push(Focus { position, radius: self.reveal_radius });
-            foci.extend(near.into_iter().map(|(_, focus)| focus));
+            foci.extend(near.into_iter().chain(small).map(|(_, focus)| focus));
         }
         let props = self.prop_materials.iter_mut().map(|(_, material)| material);
         for material in self.wall_material.iter_mut().chain(props) {
@@ -1335,42 +1508,61 @@ impl MapView {
         self.reach_ring = Some(ring);
     }
 
-    /// Sends up the damage of each blow from where it landed, and takes away the
+    /// Sends up the damage of each blow from where it landed, and sees to the
     /// figures of the dead.
     fn show_blows(&mut self, blows: &[Blow]) {
         for blow in blows {
-            let mut label = Label3D::new_alloc();
-            label.set_billboard_mode(BillboardMode::ENABLED);
-            label.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
-            label.set_font_size(if blow.fatal { 112 } else { 80 });
-            label.set_outline_size(20);
-            label.set_pixel_size(0.008);
-            label.set_text(&blow.damage.to_string());
-            let color = if blow.on_player {
+            let color = if blow.target == Target::Player {
                 Color::from_rgb(1.0, 0.25, 0.2)
             } else {
                 Color::from_rgb(1.0, 0.9, 0.3)
             };
-            label.set_modulate(color);
-            // Above the heads, clear of the health bars.
-            let from = Vector3::new(blow.at.0, FLOAT_FROM, blow.at.1);
-            label.set_position(from);
-            self.base_mut().add_child(&label);
-            self.floaters.push(Floater { label, color, from, age: 0.0 });
+            let size = if blow.fatal { 112 } else { 80 };
+            self.float(blow.at, &blow.damage.to_string(), color, size);
             if blow.fatal {
-                if blow.on_player {
-                    godot_print!("You die.");
-                } else {
-                    godot_print!("An enemy falls.");
+                match blow.target {
+                    Target::Player => godot_print!("You die."),
+                    Target::Enemy => godot_print!("An enemy falls."),
+                    Target::Critter => godot_print!("A critter drops, leaving food."),
                 }
             }
         }
-        if blows.iter().any(|blow| blow.fatal && !blow.on_player) {
+        if blows.iter().any(|blow| blow.fatal) {
             self.sync_figures();
+            self.sync_small_figures();
         }
     }
 
-    /// Lifts and fades the figures of damage done, dropping the spent ones.
+    /// Tells what eating gave back, and takes away the food eaten.
+    fn show_meals(&mut self, meals: &[Meal]) {
+        for meal in meals {
+            let text = format!("+{}", meal.healed);
+            self.float(meal.at, &text, Color::from_rgb(0.4, 1.0, 0.45), 80);
+            godot_print!("You eat the {} (+{}).", meal.kind.name(), meal.healed);
+        }
+        if !meals.is_empty() {
+            self.sync_small_figures();
+        }
+    }
+
+    /// Sends a short text up from a spot on the floor.
+    fn float(&mut self, at: (f32, f32), text: &str, color: Color, size: i32) {
+        let mut label = Label3D::new_alloc();
+        label.set_billboard_mode(BillboardMode::ENABLED);
+        label.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
+        label.set_font_size(size);
+        label.set_outline_size(20);
+        label.set_pixel_size(0.008);
+        label.set_text(text);
+        label.set_modulate(color);
+        // Above the heads, clear of the health bars.
+        let from = Vector3::new(at.0, FLOAT_FROM, at.1);
+        label.set_position(from);
+        self.base_mut().add_child(&label);
+        self.floaters.push(Floater { label, color, from, age: 0.0 });
+    }
+
+    /// Lifts and fades the texts sent up, dropping the spent ones.
     fn animate_floaters(&mut self, delta: f32) {
         self.floaters.retain_mut(|floater| {
             floater.age += delta;
@@ -1443,6 +1635,79 @@ struct Figure {
     fill: Gd<MeshInstance3D>,
 }
 
+/// The nodes showing one critter.
+struct CritterFigure {
+    /// Stands where the critter does and holds the rest.
+    root: Gd<Node3D>,
+    /// Turns to face the way it goes.
+    model: Gd<Node3D>,
+    /// Its body and head, to be painted.
+    parts: [Gd<MeshInstance3D>; 2],
+    /// What it has left, shown once it is hurt, and the part of it that shrinks.
+    bar: Gd<Node3D>,
+    fill: Gd<MeshInstance3D>,
+}
+
+impl CritterFigure {
+    fn new() -> Self {
+        let blob = |radius: f32, position: Vector3, scale: Vector3| {
+            let mut mesh = SphereMesh::new_gd();
+            mesh.set_radius(radius);
+            mesh.set_height(2.0 * radius);
+            mesh.set_radial_segments(12);
+            mesh.set_rings(6);
+            let mut part = MeshInstance3D::new_alloc();
+            part.set_mesh(&mesh);
+            part.set_position(position);
+            part.set_scale(scale);
+            part
+        };
+        // Facing along Z.
+        let body = Vector3::new(0.0, 0.17, -0.04);
+        let parts = [
+            blob(0.2, body, Vector3::new(0.9, 0.8, 1.15)),
+            blob(0.11, Vector3::new(0.0, 0.27, 0.2), Vector3::ONE),
+        ];
+        let mut model = Node3D::new_alloc();
+        for part in &parts {
+            model.add_child(part);
+        }
+        let mut bar = Node3D::new_alloc();
+        bar.set_rotation_degrees(Vector3::new(-CAMERA_PITCH, 0.0, 0.0));
+        bar.set_position(Vector3::new(0.0, 0.65, 0.0));
+        let rim = 0.04;
+        let back = Color::from_rgb(0.05, 0.02, 0.02);
+        bar.add_child(&strip(SMALL_BAR_WIDTH + rim, SMALL_BAR_HEIGHT + rim, back, 1));
+        let green = Color::from_rgb(0.3, 0.95, 0.3);
+        let fill = strip(SMALL_BAR_WIDTH, SMALL_BAR_HEIGHT, green, 2);
+        bar.add_child(&fill);
+        let mut root = Node3D::new_alloc();
+        root.add_child(&model);
+        root.add_child(&bar);
+        Self { root, model, parts, bar, fill }
+    }
+}
+
+/// A bit of food lying on the floor.
+fn food_figure() -> Gd<MeshInstance3D> {
+    let mut mesh = BoxMesh::new_gd();
+    mesh.set_size(Vector3::new(0.34, 0.14, 0.22));
+    mesh.set_material(&figure_paint((0.9, 0.28, 0.34)));
+    let mut figure = MeshInstance3D::new_alloc();
+    figure.set_mesh(&mesh);
+    figure.set_rotation_degrees(Vector3::new(0.0, 30.0, 0.0));
+    figure
+}
+
+/// Paint for something that moves or lies about. Walls cut away from sight still
+/// cast their shadows, which these are not to take.
+fn figure_paint((r, g, b): (f32, f32, f32)) -> Gd<StandardMaterial3D> {
+    let mut paint = StandardMaterial3D::new_gd();
+    paint.set_albedo(Color::from_rgb(r, g, b));
+    paint.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+    paint
+}
+
 /// A flat strip that shows through everything, those of higher `priority` over
 /// the others.
 fn strip(width: f32, height: f32, color: Color, priority: i32) -> Gd<MeshInstance3D> {
@@ -1460,7 +1725,7 @@ fn strip(width: f32, height: f32, color: Color, priority: i32) -> Gd<MeshInstanc
     strip
 }
 
-/// A figure of damage done, rising from where it was done.
+/// A short text, such as damage done, rising from where it happened.
 struct Floater {
     label: Gd<Label3D>,
     color: Color,

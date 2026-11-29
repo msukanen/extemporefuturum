@@ -61,6 +61,12 @@ impl Player {
         self.fighter.hurt(damage)
     }
 
+    /// Gives back hit points, up to what they have unhurt. Nothing helps the
+    /// dead. Returns how many were given back.
+    pub fn heal(&mut self, amount: u32) -> u32 {
+        self.fighter.heal(amount)
+    }
+
     /// Puts them in the middle of `pos`, as they are.
     pub fn move_to(&mut self, pos: TilePos) {
         self.body = Body::at(pos);

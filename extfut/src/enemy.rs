@@ -3,14 +3,16 @@
 //!
 //! Bodies are solid. Who gives way when two press together goes by their
 //! strengths (see [give_way]), and one that cannot be budged stops whoever
-//! pushes at it.
+//! pushes at it. Critters (see [Flock]) are moved and struck here too, sharing
+//! the floor and the player's blows.
 //!
 //! Like the map, this is plain Rust with no Godot types.
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::body::{BODY_RADIUS, Body, ease_apart};
-use crate::combat::{Blow, Fighter, Stats, clear_between};
+use crate::combat::{Blow, Fighter, Stats, Target, clear_between};
+use crate::critter::Flock;
 use crate::map::{Map, Tile, TilePos};
 use crate::player::Player;
 use crate::rng::{Rng, mix};
@@ -335,11 +337,23 @@ impl Horde {
         })
     }
 
-    /// Lets `seconds` pass, with the player walking towards `heading` (see
-    /// [Player::walk]) and every enemy acting. Move the player this way rather
-    /// than on their own, or enemies are no obstacle to them. A dead player
-    /// stays where they fell, and nobody takes any further notice.
+    /// [Horde::update_with] where there are no critters.
     pub fn update(&mut self, map: &Map, player: &mut Player, heading: (f32, f32), seconds: f32) {
+        self.update_with(map, player, &mut Flock::default(), heading, seconds);
+    }
+
+    /// Lets `seconds` pass, with the player walking towards `heading` (see
+    /// [Player::walk]) and every enemy and critter acting. Move the player this
+    /// way rather than on their own, or the others are no obstacle to them. A
+    /// dead player stays where they fell, and nobody takes any further notice.
+    pub fn update_with(
+        &mut self,
+        map: &Map,
+        player: &mut Player,
+        flock: &mut Flock,
+        heading: (f32, f32),
+        seconds: f32,
+    ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
@@ -361,8 +375,13 @@ impl Horde {
             for enemy in &mut self.enemies {
                 enemy.act(map, player, &trail.steps, slice);
             }
+            flock.act(map, player, slice);
             for _ in 0..EASINGS {
                 self.jostle(map, player);
+                for enemy in &mut self.enemies {
+                    flock.give_way_to(map, &mut enemy.body, enemy.strength, player);
+                }
+                flock.make_way(map, player);
             }
             self.hold_fast(player, player_was, &were);
             left -= slice;
@@ -371,16 +390,28 @@ impl Horde {
         self.trail = Some(trail);
     }
 
-    /// Lets `seconds` of fighting pass. Every enemy with the player in range
-    /// strikes at its own pace, as does the player while `attacking`, at
-    /// whichever enemy in range is nearest. The dead are gone from the horde at
-    /// once. Returns the blows that landed, in order.
-    ///
-    /// This moves nobody; that is for [Horde::update].
+    /// [Horde::fight_with] where there are no critters.
     pub fn fight(
         &mut self,
         map: &Map,
         player: &mut Player,
+        attacking: bool,
+        seconds: f32,
+    ) -> Vec<Blow> {
+        self.fight_with(map, player, &mut Flock::default(), attacking, seconds)
+    }
+
+    /// Lets `seconds` of fighting pass. Every enemy with the player in range
+    /// strikes at its own pace, as does the player while `attacking`, at
+    /// whichever enemy in range is nearest, or failing any the nearest critter.
+    /// The dead are gone at once. Returns the blows that landed, in order.
+    ///
+    /// This moves nobody; that is for [Horde::update_with].
+    pub fn fight_with(
+        &mut self,
+        map: &Map,
+        player: &mut Player,
+        flock: &mut Flock,
         attacking: bool,
         seconds: f32,
     ) -> Vec<Blow> {
@@ -393,20 +424,16 @@ impl Horde {
             let slice = left.min(SLICE);
             player.fighter.recover(slice);
             if player.fighter.is_ready() {
-                match self.target(map, player).filter(|_| attacking) {
-                    Some(index) => {
-                        let enemy = &mut self.enemies[index];
-                        let fatal = player.fighter.strike(&mut enemy.fighter);
-                        blows.push(Blow {
-                            on_player: false,
-                            at: enemy.position(),
-                            damage: player.stats().attack,
-                            fatal,
-                        });
-                        if fatal {
-                            self.enemies.remove(index);
-                        }
-                    }
+                // Anything that fights back comes first.
+                let blow = if !attacking {
+                    None
+                } else if let Some(index) = self.target(map, player) {
+                    Some(self.strike(index, player))
+                } else {
+                    flock.target(map, player).map(|index| flock.strike(index, player))
+                };
+                match blow {
+                    Some(blow) => blows.push(blow),
                     None => player.fighter.hold_back(),
                 }
             }
@@ -418,7 +445,7 @@ impl Horde {
                 if player.is_alive() && enemy.fighter.reaches(map, &enemy.body, &player.body) {
                     let fatal = enemy.fighter.strike(&mut player.fighter);
                     blows.push(Blow {
-                        on_player: true,
+                        target: Target::Player,
                         at: player.position(),
                         damage: enemy.stats().attack,
                         fatal,
@@ -430,6 +457,17 @@ impl Horde {
             left -= slice;
         }
         blows
+    }
+
+    /// Lands the player's blow on enemy number `index`.
+    fn strike(&mut self, index: usize, player: &mut Player) -> Blow {
+        let enemy = &mut self.enemies[index];
+        let fatal = player.fighter.strike(&mut enemy.fighter);
+        let at = enemy.position();
+        if fatal {
+            self.enemies.remove(index);
+        }
+        Blow { target: Target::Enemy, at, damage: player.stats().attack, fatal }
     }
 
     /// The nearest enemy that the player could hit from where they are.

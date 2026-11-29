@@ -4,6 +4,7 @@ use godot::prelude::*;
 
 mod body;
 pub mod combat;
+pub mod critter;
 mod cutaway;
 pub mod enemy;
 pub mod item;

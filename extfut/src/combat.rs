@@ -3,7 +3,7 @@
 //! Nobody carries anything yet, so every blow is an unarmed one. Like the map,
 //! this is plain Rust with no Godot types.
 
-use crate::body::{BODY_RADIUS, Body};
+use crate::body::Body;
 use crate::map::{Map, TilePos};
 
 /// What somebody brings to a fight.
@@ -20,11 +20,19 @@ pub struct Stats {
     pub melee_range: f32,
 }
 
+/// Who a blow can land on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Player,
+    Enemy,
+    Critter,
+}
+
 /// A blow that landed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blow {
-    /// Whether the player took it, rather than an enemy.
-    pub on_player: bool,
+    /// Who took it.
+    pub target: Target,
     /// Where whoever took it stood.
     pub at: (f32, f32),
     pub damage: u32,
@@ -66,6 +74,17 @@ impl Fighter {
         self.hit_points > 0
     }
 
+    /// Gives back hit points, up to what they have unhurt. Nothing helps the
+    /// dead. Returns how many were given back.
+    pub fn heal(&mut self, amount: u32) -> u32 {
+        if !self.is_alive() {
+            return 0;
+        }
+        let gained = amount.min(self.stats.hit_points - self.hit_points);
+        self.hit_points += gained;
+        gained
+    }
+
     /// Takes off hit points. True if that was the end of them.
     pub fn hurt(&mut self, damage: u32) -> bool {
         let was_alive = self.is_alive();
@@ -77,7 +96,7 @@ impl Fighter {
     /// within range, with nothing solid in between.
     pub fn reaches(&self, map: &Map, own: &Body, other: &Body) -> bool {
         let apart = (own.x - other.x).hypot(own.y - other.y);
-        apart <= 2.0 * BODY_RADIUS + self.stats.melee_range
+        apart <= own.radius + other.radius + self.stats.melee_range
             && clear_between(map, (own.x, own.y), (other.x, other.y))
     }
 

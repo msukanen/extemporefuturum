@@ -7,7 +7,8 @@ use std::collections::{HashSet, VecDeque};
 
 use crate::map::{Cover, Map, TilePos};
 
-/// Radius of a body. Under half a tile, so any gap one tile wide can be passed.
+/// Radius of the body of the player and others of their size. Under half a tile,
+/// so any gap one tile wide can be passed.
 pub const BODY_RADIUS: f32 = 0.35;
 /// Longest single step of a walk, short enough never to skip into a wall.
 const STRIDE: f32 = 0.1;
@@ -18,12 +19,19 @@ const SKIN: f32 = 0.0001;
 pub(crate) struct Body {
     pub x: f32,
     pub y: f32,
+    /// No more than [BODY_RADIUS], nor under half that.
+    pub radius: f32,
 }
 
 impl Body {
-    /// A body in the middle of `pos`.
+    /// A body of the usual size in the middle of `pos`.
     pub const fn at(pos: TilePos) -> Self {
-        Self { x: pos.x as f32, y: pos.y as f32 }
+        Self::sized(pos, BODY_RADIUS)
+    }
+
+    /// A body of the given radius in the middle of `pos`.
+    pub const fn sized(pos: TilePos, radius: f32) -> Self {
+        Self { x: pos.x as f32, y: pos.y as f32, radius }
     }
 
     /// The tile under the middle of the body.
@@ -62,10 +70,10 @@ impl Body {
         }
     }
 
-    /// Moves by a short way, less than a body's radius, stopping at whatever is
+    /// Moves by a short way, less than the body's radius, stopping at whatever is
     /// in the way.
     pub fn shift(&mut self, map: &Map, dx: f32, dy: f32) {
-        if let Some((x, y)) = pushed_clear(map, self.x + dx, self.y + dy) {
+        if let Some((x, y)) = pushed_clear(map, self.x + dx, self.y + dy, self.radius) {
             (self.x, self.y) = (x, y);
         }
     }
@@ -80,14 +88,14 @@ impl Body {
 
     /// How far this body and `other` reach into each other.
     pub fn depth(&self, other: &Self) -> f32 {
-        (2.0 * BODY_RADIUS - (self.x - other.x).hypot(self.y - other.y)).max(0.0)
+        (self.radius + other.radius - (self.x - other.x).hypot(self.y - other.y)).max(0.0)
     }
 
     /// How far to move this body for it to be clear of `other`, if it is not.
     fn way_clear_of(&self, other: &Self) -> Option<(f32, f32)> {
         let (dx, dy) = (self.x - other.x, self.y - other.y);
         let distance = dx.hypot(dy);
-        let width = 2.0 * BODY_RADIUS;
+        let width = self.radius + other.radius;
         if distance >= width {
             return None;
         }
@@ -102,12 +110,13 @@ impl Body {
 
     /// Whether the whole body is on passable ground.
     pub fn fits(&self, map: &Map) -> bool {
-        map.is_passable(self.tile()) && deepest_overlap(map, self.x, self.y).is_none()
+        map.is_passable(self.tile())
+            && deepest_overlap(map, self.x, self.y, self.radius).is_none()
     }
 
     /// Whether any of the body is over the tile `pos`.
     pub fn overlaps(&self, pos: TilePos) -> bool {
-        self.distance_to(pos) < BODY_RADIUS
+        self.distance_to(pos) < self.radius
     }
 
     /// From the middle of the body to the nearest point of the tile `pos`.
@@ -124,7 +133,7 @@ impl Body {
         }
         let nudged = map
             .is_passable(self.tile())
-            .then(|| pushed_clear(map, self.x, self.y))
+            .then(|| pushed_clear(map, self.x, self.y, self.radius))
             .flatten();
         if let Some((x, y)) = nudged {
             (self.x, self.y) = (x, y);
@@ -132,7 +141,7 @@ impl Body {
         }
         let open = nearest_open(map, self.tile());
         if let Some(pos) = open {
-            *self = Self::at(pos);
+            *self = Self::sized(pos, self.radius);
         }
         open.is_some()
     }
@@ -184,25 +193,25 @@ fn distance_to(pos: TilePos, x: f32, y: f32) -> f32 {
 }
 
 /// The impassable tile a body centred on `x`, `y` sticks furthest into.
-fn deepest_overlap(map: &Map, x: f32, y: f32) -> Option<TilePos> {
+fn deepest_overlap(map: &Map, x: f32, y: f32, radius: f32) -> Option<TilePos> {
     let middle = tile_at(x, y);
     // A body under a tile wide reaches no further than the neighbouring tiles.
     (-1..=1)
         .flat_map(|dy| (-1..=1).map(move |dx| middle.offset(dx, dy)))
         .filter(|&pos| !map.is_passable(pos))
         .map(|pos| (distance_to(pos, x, y), pos))
-        .filter(|&(distance, _)| distance < BODY_RADIUS)
+        .filter(|&(distance, _)| distance < radius)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, pos)| pos)
 }
 
 /// Where a body put at `x`, `y` ends up once pushed out of what it overlaps.
 /// `None` if there is no getting it clear.
-fn pushed_clear(map: &Map, mut x: f32, mut y: f32) -> Option<(f32, f32)> {
+fn pushed_clear(map: &Map, mut x: f32, mut y: f32, radius: f32) -> Option<(f32, f32)> {
     // A corner takes two pushes; the others are to spare.
     for _ in 0..4 {
         // Deepest first, which keeps the seams of a flat wall from snagging.
-        let Some(pos) = deepest_overlap(map, x, y) else {
+        let Some(pos) = deepest_overlap(map, x, y, radius) else {
             return map.is_passable(tile_at(x, y)).then_some((x, y));
         };
         let (near_x, near_y) = closest_point(pos, x, y);
@@ -210,7 +219,7 @@ fn pushed_clear(map: &Map, mut x: f32, mut y: f32) -> Option<(f32, f32)> {
         if distance == 0.0 {
             return None;
         }
-        let reach = (BODY_RADIUS + SKIN) / distance;
+        let reach = (radius + SKIN) / distance;
         (x, y) = (near_x + (x - near_x) * reach, near_y + (y - near_y) * reach);
     }
     None

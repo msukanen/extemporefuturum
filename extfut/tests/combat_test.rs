@@ -1,6 +1,6 @@
 mod common;
 
-use extfut::combat::{Blow, Stats};
+use extfut::combat::{Blow, Stats, Target};
 use extfut::enemy::{Build, CONTACT, ENEMY_RADIUS, Enemy, Horde, Mood};
 use extfut::map::{CollapseParams, Map, MapParams, TilePos};
 use extfut::player::{PLAYER_RADIUS, PLAYER_STATS, Player};
@@ -143,7 +143,7 @@ fn a_killed_enemy_is_gone() {
     for n in 1..=needed {
         let blows: Vec<Blow> = loop {
             let blows = horde.fight(&map, &mut player, true, FRAME);
-            let mine: Vec<Blow> = blows.into_iter().filter(|blow| !blow.on_player).collect();
+            let mine: Vec<Blow> = blows.into_iter().filter(|blow| blow.target == Target::Enemy).collect();
             if !mine.is_empty() {
                 break mine;
             }
@@ -188,7 +188,7 @@ fn the_dead_do_nothing_and_are_in_nobodys_way() {
     let blows = fight(&mut horde, &map, &mut player, false, 60.0);
     let needed = PLAYER_STATS.hit_points.div_ceil(Build::Large.stats().attack);
     assert_eq!(blows.len(), needed as usize);
-    assert!(blows.iter().all(|blow| blow.on_player));
+    assert!(blows.iter().all(|blow| blow.target == Target::Player));
     assert_eq!(blows.iter().filter(|blow| blow.fatal).count(), 1);
     assert!(blows.last().unwrap().fatal);
     assert!(!player.is_alive());
@@ -270,13 +270,14 @@ fn a_longer_reach_keeps_its_distance_and_strikes_first() {
     let apart = gap(&player, &horde.enemies()[0]);
     let own = PLAYER_RADIUS + ENEMY_RADIUS + PLAYER_STATS.melee_range;
     assert!(apart > own + 0.1, "{apart}");
-    assert!(!blows.is_empty() && blows.iter().all(|blow| blow.on_player), "{blows:?}");
+    let hits_player = |blow: &Blow| blow.target == Target::Player;
+    assert!(!blows.is_empty() && blows.iter().all(hits_player), "{blows:?}");
     // Stepping in changes that.
     for _ in 0..30 {
         horde.update(&map, &mut player, (1.0, 0.0), FRAME);
         blows.extend(horde.fight(&map, &mut player, true, FRAME));
     }
-    assert!(blows.iter().any(|blow| !blow.on_player));
+    assert!(blows.iter().any(|blow| blow.target == Target::Enemy));
     // The others come as close as ever.
     for build in [Build::Small, Build::Medium] {
         let mut player = Player::at(start);

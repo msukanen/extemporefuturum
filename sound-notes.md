@@ -53,10 +53,11 @@ yet.
 | Slip on wet floor | Moving or fighting on it | `Cover::Wet` | suggested |
 | Heavy breathing | Stamina low | stamina | suggested |
 | Recovered | Stamina full again | stamina | suggested |
-| Hurt (worse as hit points run low) | Taking damage | `Blow::on_player` from `Horde::fight()`; `Player::hit_points()` | built |
-| Unarmed hit | The player's blow lands | a `Blow` not `on_player` | built |
-| Swing at thin air | Trying to strike with nothing in range | `Horde::fight()` while attacking, no blow | suggested |
-| Death of the player | Hit points run out | `Blow::fatal` with `on_player` | built |
+| Hurt (worse as hit points run low) | Taking damage | a `Blow` at `Target::Player` from `Horde::fight_with()`; `Player::hit_points()` | built |
+| Unarmed hit | The player's blow lands | a `Blow` at `Target::Enemy` or `Target::Critter` | built |
+| Swing at thin air | Trying to strike with nothing in range | `Horde::fight_with()` while attacking, no blow | suggested |
+| Death of the player | Hit points run out | `Blow::fatal` with `Target::Player` | built |
+| Eating (munch, then a content sigh) | Food gives hit points back | a `Meal` from `Flock::feed()` | built |
 | Weapons (swing and hit, by kind) | Fights, once there is equipment | - | planned |
 
 ## Enemies
@@ -68,12 +69,24 @@ yet.
 | Idle muttering, shuffling | Wandering within earshot, even unseen | `Horde::enemies()` positions | built |
 | Pursuing footsteps (and splashes) | Chasing | the same, with `Map::cover()` | built |
 | Hit by rocks or swept up | Caught by a hazard | `Map::tick()` against `Enemy::overlaps()` | planned |
-| Attacking (heavier the bigger it is) | Its blow lands | `Blow::on_player`; `Enemy::build()` | built |
-| Being hit | The player's blow lands on it | a `Blow` not `on_player`, at its position | built |
+| Attacking (heavier the bigger it is) | Its blow lands | `Target::Player`; `Enemy::build()` | built |
+| Being hit | The player's blow lands on it | a `Blow` at `Target::Enemy`, at its position | built |
 | Dying (squeak to bellow, by size) | It is killed | `Blow::fatal`; `Enemy::build()` | built |
 | Shoving and straining (heavier the closer the match) | Pushing against one | `Player::strength()` against `Enemy::strength()` through `give_way()` | built |
 | Dull thud, no give | Pushing one that cannot be budged | `give_way()` of 0 | built |
 | Brushed aside with a yelp | Pushing past one far weaker | `give_way()` of 1 | built |
+
+## Critters
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Rustling, snuffling | Pottering within earshot, even unseen | `Flock::critters()` positions | built |
+| Nervous chirp | One grows wary | `Critter::temper()` turning to `Temper::Wary` | built |
+| Squeal and scampering | One bolts | `Critter::temper()` turning to `Temper::Bolting` | built |
+| Panting | Out of breath after bolting | `Temper::Winded` | built |
+| Yelp | The player's blow lands on it | a `Blow` at `Target::Critter` | built |
+| Death squeak | It is killed | `Blow::fatal` with `Target::Critter` | built |
+| Soft plop | Food drops where it fell | `Flock::food()` gaining an entry | built |
 
 ## Large props
 
