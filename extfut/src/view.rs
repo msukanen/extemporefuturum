@@ -381,6 +381,7 @@ impl INode3D for MapView {
                         Key::J => self.set_reveal(self.reveal_radius - 0.5),
                         Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
+                        Key::ESCAPE => self.close_window(),
                         Key::ENTER => self.respawn(),
                         Key::Q => self.adjust_twist(-10, 0),
                         Key::E => self.adjust_twist(10, 0),
@@ -1219,7 +1220,7 @@ impl MapView {
             label.set_text(&format!(
                 "Seed {}   locations {}   corridors {}\n\
                  Space / Backspace: next / previous seed\n\
-                 WASD: walk   P: follow the player   Tab: hide help\n\
+                 WASD: walk   P: follow the player   Tab / Esc: hide help\n\
                  Arrows: pan   wheel: zoom   F: fit the whole map\n\
                  J / K: see-through radius {}\n\
                  1 / 2: props {}   3 / 4: enemies {}\n\
@@ -1307,6 +1308,17 @@ impl MapView {
         self.place_figures(); // the strengths go with the help
     }
 
+    /// Closes one open window, if there is one: the inventory before the help,
+    /// which lies beneath it. Never opens anything. Dialogs that call for an
+    /// answer are not windows in this sense.
+    fn close_window(&mut self) {
+        if self.inventory_open {
+            self.toggle_inventory();
+        } else if self.label.as_ref().is_some_and(|label| label.is_visible()) {
+            self.toggle_help();
+        }
+    }
+
     fn scale_zoom(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(8.0, 600.0);
         self.place_camera();
@@ -1389,7 +1401,7 @@ impl MapView {
         let stacks = player.inventory().stacks();
         self.selected = self.selected.min(stacks.len().saturating_sub(1));
         let mut lines = vec![
-            "Inventory   (I: close)".to_string(),
+            "Inventory   (I / Esc: close)".to_string(),
             format!("Carrying {}", load(player)),
             String::new(),
         ];
