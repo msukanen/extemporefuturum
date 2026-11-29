@@ -53,8 +53,11 @@ yet.
 | Slip on wet floor | Moving or fighting on it | `Cover::Wet` | suggested |
 | Heavy breathing | Stamina low | stamina | suggested |
 | Recovered | Stamina full again | stamina | suggested |
-| Hurt | Taking damage | - | planned |
-| Combat (weapons, hits, enemies) | Fights | - | planned |
+| Hurt (worse as hit points run low) | Taking damage | `Blow::on_player` from `Horde::fight()`; `Player::hit_points()` | built |
+| Unarmed hit | The player's blow lands | a `Blow` not `on_player` | built |
+| Swing at thin air | Trying to strike with nothing in range | `Horde::fight()` while attacking, no blow | suggested |
+| Death of the player | Hit points run out | `Blow::fatal` with `on_player` | built |
+| Weapons (swing and hit, by kind) | Fights, once there is equipment | - | planned |
 
 ## Enemies
 
@@ -65,7 +68,9 @@ yet.
 | Idle muttering, shuffling | Wandering within earshot, even unseen | `Horde::enemies()` positions | built |
 | Pursuing footsteps (and splashes) | Chasing | the same, with `Map::cover()` | built |
 | Hit by rocks or swept up | Caught by a hazard | `Map::tick()` against `Enemy::overlaps()` | planned |
-| Attacking, being hit, dying | Fights | - | planned |
+| Attacking (heavier the bigger it is) | Its blow lands | `Blow::on_player`; `Enemy::build()` | built |
+| Being hit | The player's blow lands on it | a `Blow` not `on_player`, at its position | built |
+| Dying (squeak to bellow, by size) | It is killed | `Blow::fatal`; `Enemy::build()` | built |
 | Shoving and straining (heavier the closer the match) | Pushing against one | `Player::strength()` against `Enemy::strength()` through `give_way()` | built |
 | Dull thud, no give | Pushing one that cannot be budged | `give_way()` of 0 | built |
 | Brushed aside with a yelp | Pushing past one far weaker | `give_way()` of 1 | built |

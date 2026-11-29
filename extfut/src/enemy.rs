@@ -1,5 +1,5 @@
 //! Placeholder enemies: they wander about until the player comes near, then give
-//! chase. They do no harm yet.
+//! chase, and strike whenever they have the player in range.
 //!
 //! Bodies are solid. Who gives way when two press together goes by their
 //! strengths (see [give_way]), and one that cannot be budged stops whoever
@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::body::{BODY_RADIUS, Body, ease_apart};
+use crate::combat::{Blow, Fighter, Stats, clear_between};
 use crate::map::{Map, Tile, TilePos};
 use crate::player::Player;
 use crate::rng::{Rng, mix};
@@ -27,7 +28,8 @@ pub const WANDER_SPEED: f32 = 1.2;
 pub const NOTICE_STEPS: u32 = 10;
 /// Having noticed, it follows until the player is more steps away than this.
 pub const LOSE_STEPS: u32 = 18;
-/// How close to the player, middle to middle, an enemy comes.
+/// How close to the player, middle to middle, an enemy comes at the closest.
+/// Those with a long reach stop further off.
 pub const CONTACT: f32 = 0.85;
 /// Most enemies one request can place.
 pub const MAX_ENEMIES: u32 = 64;
@@ -48,6 +50,8 @@ const EASINGS: u32 = 4;
 const TRAIL_LASTS: f32 = 0.25;
 /// How far into one that cannot be budged the player may squeeze.
 const SQUEEZE: f32 = 0.02;
+/// How far inside its range an enemy likes to have the player.
+const HOLD_BACK: f32 = 0.25;
 /// Gives strengths their own run of luck, apart from what an enemy does.
 const STRENGTH_STREAM: u64 = 0x5354_5245_4e47_0001;
 
@@ -57,9 +61,33 @@ pub enum Mood {
     Chasing,
 }
 
+/// How big an enemy is, which says much about how it fights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// Frail and short in the reach, but quick.
+    Small,
+    Medium,
+    /// Hard to kill and hits hard from far off, but slowly.
+    Large,
+}
+
+impl Build {
+    /// What an enemy of this size fights with.
+    pub const fn stats(self) -> Stats {
+        let (hit_points, attack, attack_speed, melee_range) = match self {
+            Self::Small => (12, 2, 1.6, 0.25),
+            Self::Medium => (30, 5, 1.0, 0.4),
+            Self::Large => (90, 15, 0.6, 0.85),
+        };
+        Stats { hit_points, attack, attack_speed, melee_range }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Enemy {
     body: Body,
+    fighter: Fighter,
+    build: Build,
     strength: u32,
     mood: Mood,
     rng: Rng,
@@ -70,10 +98,13 @@ pub struct Enemy {
 }
 
 impl Enemy {
-    /// An enemy standing in the middle of `pos`, with its own run of luck.
+    /// A medium-sized enemy standing in the middle of `pos`, with its own run of
+    /// luck.
     pub fn at(pos: TilePos, seed: u64) -> Self {
         Self {
             body: Body::at(pos),
+            fighter: Fighter::new(Build::Medium.stats()),
+            build: Build::Medium,
             strength: ORDINARY_STRENGTH,
             mood: Mood::Wandering,
             rng: Rng::new(seed),
@@ -90,6 +121,37 @@ impl Enemy {
 
     pub const fn strength(&self) -> u32 {
         self.strength
+    }
+
+    /// The same enemy in another size, unhurt and fighting as that size does.
+    pub fn with_build(mut self, build: Build) -> Self {
+        self.build = build;
+        self.with_stats(build.stats())
+    }
+
+    /// The same enemy fighting with something else, unhurt.
+    pub fn with_stats(mut self, stats: Stats) -> Self {
+        self.fighter = Fighter::new(stats);
+        self
+    }
+
+    pub const fn build(&self) -> Build {
+        self.build
+    }
+
+    pub const fn stats(&self) -> Stats {
+        self.fighter.stats()
+    }
+
+    /// What is left of it.
+    pub const fn hit_points(&self) -> u32 {
+        self.fighter.hit_points()
+    }
+
+    /// How far off, middle to middle, it likes to stand when it can strike from
+    /// there.
+    fn stand_off(&self) -> f32 {
+        (2.0 * BODY_RADIUS + self.stats().melee_range - HOLD_BACK).max(CONTACT)
     }
 
     /// The middle of the body.
@@ -141,12 +203,18 @@ impl Enemy {
     ) {
         let (x, y) = player.position();
         let gap = (x - self.body.x).hypot(y - self.body.y);
-        if gap <= CONTACT {
+        // Keeping its distance is no use with something in the way of a blow.
+        let near = if clear_between(map, self.position(), (x, y)) {
+            self.stand_off()
+        } else {
+            CONTACT
+        };
+        if gap <= near {
             return;
         }
-        // Straight at the player once beside them, and no closer than contact.
+        // Straight at the player once beside them, and no closer than that.
         let (goal_x, goal_y, room) = if steps <= 1 {
-            (x, y, gap - CONTACT)
+            (x, y, gap - near)
         } else {
             let here = self.tile();
             let next = neighbours(map, here)
@@ -202,8 +270,8 @@ struct Trail {
 
 impl Horde {
     /// Up to `count` enemies on the dry floor of locations other than the first,
-    /// kept apart from each other. Most are about as strong as a fresh player,
-    /// some feeble and a few brutes.
+    /// kept apart from each other. Most are of middling size and about as strong
+    /// as a fresh player, some small and feeble, and a few big brutes.
     pub fn spawn(map: &Map, seed: u64, count: u32) -> Self {
         let entrance = map.locations().first();
         let floor: Vec<TilePos> = map
@@ -230,8 +298,8 @@ impl Horde {
             });
             if !crowded {
                 let own = mix(seed ^ mix(attempt + 1));
-                let strength = random_strength(&mut Rng::new(mix(own ^ STRENGTH_STREAM)));
-                enemies.push(Enemy::at(pos, own).with_strength(strength));
+                let (build, strength) = random_kind(&mut Rng::new(mix(own ^ STRENGTH_STREAM)));
+                enemies.push(Enemy::at(pos, own).with_build(build).with_strength(strength));
             }
         }
         Self { enemies, trail: None }
@@ -269,7 +337,8 @@ impl Horde {
 
     /// Lets `seconds` pass, with the player walking towards `heading` (see
     /// [Player::walk]) and every enemy acting. Move the player this way rather
-    /// than on their own, or enemies are no obstacle to them.
+    /// than on their own, or enemies are no obstacle to them. A dead player
+    /// stays where they fell, and nobody takes any further notice.
     pub fn update(&mut self, map: &Map, player: &mut Player, heading: (f32, f32), seconds: f32) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
@@ -280,6 +349,9 @@ impl Horde {
             .take()
             .filter(|trail| trail.to == to && trail.age < TRAIL_LASTS)
             .unwrap_or_else(|| Trail { to, steps: steps_from(map, to), age: 0.0 });
+        if !player.is_alive() {
+            trail.steps.clear();
+        }
         let mut left = seconds.min(MOST);
         while left > 0.0 {
             let slice = left.min(SLICE);
@@ -299,6 +371,82 @@ impl Horde {
         self.trail = Some(trail);
     }
 
+    /// Lets `seconds` of fighting pass. Every enemy with the player in range
+    /// strikes at its own pace, as does the player while `attacking`, at
+    /// whichever enemy in range is nearest. The dead are gone from the horde at
+    /// once. Returns the blows that landed, in order.
+    ///
+    /// This moves nobody; that is for [Horde::update].
+    pub fn fight(
+        &mut self,
+        map: &Map,
+        player: &mut Player,
+        attacking: bool,
+        seconds: f32,
+    ) -> Vec<Blow> {
+        let mut blows = Vec::new();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return blows;
+        }
+        let mut left = seconds.min(MOST);
+        while left > 0.0 && player.is_alive() {
+            let slice = left.min(SLICE);
+            player.fighter.recover(slice);
+            if player.fighter.is_ready() {
+                match self.target(map, player).filter(|_| attacking) {
+                    Some(index) => {
+                        let enemy = &mut self.enemies[index];
+                        let fatal = player.fighter.strike(&mut enemy.fighter);
+                        blows.push(Blow {
+                            on_player: false,
+                            at: enemy.position(),
+                            damage: player.stats().attack,
+                            fatal,
+                        });
+                        if fatal {
+                            self.enemies.remove(index);
+                        }
+                    }
+                    None => player.fighter.hold_back(),
+                }
+            }
+            for enemy in &mut self.enemies {
+                enemy.fighter.recover(slice);
+                if !enemy.fighter.is_ready() {
+                    continue;
+                }
+                if player.is_alive() && enemy.fighter.reaches(map, &enemy.body, &player.body) {
+                    let fatal = enemy.fighter.strike(&mut player.fighter);
+                    blows.push(Blow {
+                        on_player: true,
+                        at: player.position(),
+                        damage: enemy.stats().attack,
+                        fatal,
+                    });
+                } else {
+                    enemy.fighter.hold_back();
+                }
+            }
+            left -= slice;
+        }
+        blows
+    }
+
+    /// The nearest enemy that the player could hit from where they are.
+    fn target(&self, map: &Map, player: &Player) -> Option<usize> {
+        let (x, y) = player.position();
+        self.enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, enemy)| player.fighter.reaches(map, &player.body, &enemy.body))
+            .map(|(index, enemy)| {
+                let (ex, ey) = enemy.position();
+                ((ex - x).hypot(ey - y), index)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, index)| index)
+    }
+
     /// Gets enemies out of anything they have ended up in. Those with nowhere to
     /// go are gone.
     pub fn get_clear(&mut self, map: &Map) {
@@ -316,8 +464,10 @@ impl Horde {
                 let share = give_way(enemy.strength, other.strength);
                 ease_apart(map, &mut enemy.body, &mut other.body, share, false);
             }
-            let share = give_way(strength, enemy.strength);
-            ease_apart(map, &mut player.body, &mut enemy.body, share, true);
+            if player.is_alive() {
+                let share = give_way(strength, enemy.strength);
+                ease_apart(map, &mut player.body, &mut enemy.body, share, true);
+            }
         }
     }
 
@@ -326,7 +476,8 @@ impl Horde {
     fn hold_fast(&mut self, player: &mut Player, player_was: Body, were: &[Body]) {
         let strength = player.strength();
         for (enemy, was) in self.enemies.iter_mut().zip(were) {
-            if give_way(enemy.strength, strength) == 0.0
+            if player.is_alive()
+                && give_way(enemy.strength, strength) == 0.0
                 && player.body.depth(&enemy.body) > player_was.depth(was).max(SQUEEZE)
             {
                 player.body = player_was;
@@ -336,12 +487,14 @@ impl Horde {
     }
 }
 
-fn random_strength(rng: &mut Rng) -> u32 {
-    match rng.range(0, 99) {
-        0..15 => rng.range(2, 3) as u32,
-        15..85 => rng.range(6, 16) as u32,
-        _ => rng.range(30, 45) as u32,
-    }
+/// A size, and a strength to go with it.
+fn random_kind(rng: &mut Rng) -> (Build, u32) {
+    let (build, low, high) = match rng.range(0, 99) {
+        0..15 => (Build::Small, 2, 3),
+        15..85 => (Build::Medium, 6, 16),
+        _ => (Build::Large, 30, 45),
+    };
+    (build, rng.range(low, high) as u32)
 }
 
 /// The passable tiles one step from `pos`. Diagonal steps are only taken where

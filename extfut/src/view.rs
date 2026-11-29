@@ -4,27 +4,31 @@ use std::collections::BTreeMap;
 
 use godot::classes::base_material_3d::{BillboardMode, Flags, ShadingMode, Transparency};
 use godot::classes::camera_3d::ProjectionType;
+use godot::classes::control::{GrowDirection, LayoutPreset};
 use godot::classes::environment::{AmbientSource, BgMode};
 use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
     INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Label3D, Material, Mesh,
-    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, ShaderMaterial,
-    SphereMesh, StandardMaterial3D, WorldEnvironment,
+    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
+    ShaderMaterial,
+    SphereMesh, StandardMaterial3D, TorusMesh, WorldEnvironment,
 };
+use godot::builtin::Side;
 use godot::global::{Key, MouseButton};
 use godot::obj::Inherits;
 use godot::prelude::*;
 
+use crate::combat::Blow;
 use crate::cutaway::{self, Focus};
-use crate::enemy::{ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
+use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
-use crate::player::{PLAYER_RADIUS, PLAYER_STRENGTH, Player};
+use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 
@@ -67,6 +71,14 @@ const ENEMY_REVEAL: f32 = 1.2;
 /// Enemies the preview asks for to begin with.
 const PREVIEW_ENEMIES: u32 = 6;
 const ENEMY_HEIGHT: f32 = 1.0;
+/// Size of the bar showing what a hurt enemy has left.
+const BAR_WIDTH: f32 = 0.7;
+const BAR_HEIGHT: f32 = 0.11;
+/// The height a figure of damage done starts at.
+const FLOAT_FROM: f32 = 1.8;
+/// Seconds it stays up, and how far it rises meanwhile.
+const FLOAT_TIME: f32 = 0.7;
+const FLOAT_RISE: f32 = 0.9;
 /// Gives enemies their own run of luck, apart from the map's.
 const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
 const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
@@ -151,6 +163,14 @@ pub struct MapView {
     enemy_figures: Vec<Figure>,
     /// Paint for wandering and for chasing enemies.
     enemy_paint: Option<[Gd<StandardMaterial3D>; 2]>,
+    /// A ring on the floor marking how far the player's blows land.
+    reach_ring: Option<Gd<MeshInstance3D>>,
+    /// Whether the player is trying to strike.
+    attacking: bool,
+    /// Figures of damage done, still on their way up.
+    floaters: Vec<Floater>,
+    /// The player's hit points, shown at all times.
+    status: Option<Gd<Label>>,
     /// Whether the camera stays on the player.
     following: bool,
     warning: Option<Warning>,
@@ -201,6 +221,10 @@ impl INode3D for MapView {
             horde: Horde::default(),
             enemy_figures: Vec::new(),
             enemy_paint: None,
+            reach_ring: None,
+            attacking: false,
+            floaters: Vec::new(),
+            status: None,
             map: None,
             player: None,
             avatar: None,
@@ -228,6 +252,7 @@ impl INode3D for MapView {
         self.add_camera();
         self.add_label();
         self.add_avatar();
+        self.add_reach_ring();
         self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(|(r, g, b)| {
             let mut paint = StandardMaterial3D::new_gd();
             paint.set_albedo(Color::from_rgb(r, g, b));
@@ -256,10 +281,15 @@ impl INode3D for MapView {
             self.focus += Vector3::new(x, 0.0, z) * (self.zoom * delta as f32);
         }
         self.pass_time(delta);
+        self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT);
         // The enemies take part in the player's walking, being in the way of it.
+        let mut blows = Vec::new();
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             self.horde.update(map, player, heading, delta as f32);
+            blows = self.horde.fight(map, player, self.attacking, delta as f32);
         }
+        self.animate_floaters(delta as f32);
+        self.show_blows(&blows);
         self.place_figures();
         self.place_camera();
     }
@@ -282,6 +312,7 @@ impl INode3D for MapView {
                         Key::J => self.set_reveal(self.reveal_radius - 0.5),
                         Key::K => self.set_reveal(self.reveal_radius + 0.5),
                         Key::TAB => self.toggle_help(),
+                        Key::ENTER => self.respawn(),
                         Key::Q => self.adjust_twist(-10, 0),
                         Key::E => self.adjust_twist(10, 0),
                         Key::Z => self.adjust_twist(0, -10),
@@ -365,7 +396,8 @@ impl MapView {
         let pos = TilePos::new(x, y);
         let open = self.map.as_ref().is_some_and(|map| map.is_passable(pos));
         if open {
-            let mut player = Player::at(pos);
+            let mut player = self.player.unwrap_or_else(|| Player::at(pos));
+            player.move_to(pos);
             player.set_strength(self.player_strength);
             self.player = Some(player);
             self.place_figures();
@@ -495,6 +527,34 @@ impl MapView {
             .is_ok_and(|index| self.horde.set_strength(index, strength));
         self.place_figures();
         found
+    }
+
+    /// What the player has left; none once they are dead.
+    #[func]
+    pub fn player_hit_points(&self) -> i64 {
+        self.player.map_or(0, |player| i64::from(player.hit_points()))
+    }
+
+    /// What each enemy has left, in the order of their positions.
+    #[func]
+    pub fn enemy_hit_points(&self) -> Array<i64> {
+        self.horde.enemies().iter().map(|enemy| i64::from(enemy.hit_points())).collect()
+    }
+
+    /// Starts the player over at the way in, unhurt, with the enemies put back
+    /// afresh. The map stays as it is.
+    #[func]
+    pub fn respawn(&mut self) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        let mut player = Player::spawn(map);
+        player.set_strength(self.player_strength);
+        self.player = Some(player);
+        self.clear_floaters();
+        self.spawn_enemies();
+        self.place_camera();
+        self.draw(); // for the help text
     }
 
     /// Digs once at tile `x`, `y`. False if there is no rubble there.
@@ -647,7 +707,7 @@ impl MapView {
                 godot_print!("Water floods {} tiles.", happened.water.len());
                 self.bounds = map.bounds();
             }
-            if let Some(player) = self.player.as_mut() {
+            if let Some(player) = self.player.as_mut().filter(|player| player.is_alive()) {
                 // No harm comes of either yet.
                 if happened.rocks.iter().any(|&pos| player.overlaps(pos)) {
                     godot_print!("The rocks catch you!");
@@ -852,11 +912,12 @@ impl MapView {
     fn rebuild(&mut self) {
         let map = Map::generate(self.seed as u64, &self.params());
         self.bounds = map.bounds();
-        let staying = self.player.filter(|player| player.fits(&map));
+        let staying = self.player.filter(|player| player.is_alive() && player.fits(&map));
         let mut player = staying.unwrap_or_else(|| Player::spawn(&map));
         player.set_strength(self.player_strength);
         self.player = Some(player);
         self.map = Some(map);
+        self.clear_floaters();
         self.spawn_enemies();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
@@ -934,6 +995,7 @@ impl MapView {
         self.base_mut().add_child(&holder);
         self.tiles = Some(holder);
 
+        let stats = self.player.map_or(PLAYER_STATS, |player| player.stats());
         if let Some(label) = self.label.as_mut() {
             label.set_text(&format!(
                 "Seed {}   locations {}   corridors {}\n\
@@ -943,6 +1005,8 @@ impl MapView {
                  J / K: see-through radius {}\n\
                  1 / 2: props {}   3 / 4: enemies {}\n\
                  5 / 6: your strength {}\n\
+                 Right mouse (hold): strike the nearest enemy in range   Enter: start over\n\
+                 attack {}, {} blows a second, range {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
                  V: river {}   N / M: river width {}\n\
@@ -957,6 +1021,9 @@ impl MapView {
                 self.prop_count,
                 self.enemy_count,
                 self.player_strength,
+                stats.attack,
+                stats.attack_speed,
+                stats.melee_range,
                 self.twist_noise,
                 self.twisting_percent,
                 self.pocket_percent,
@@ -1054,11 +1121,21 @@ impl MapView {
             tag.set_font_size(64);
             tag.set_outline_size(16);
             tag.set_pixel_size(0.008);
+            // The camera never rotates, so the bar can simply be tilted to
+            // face it.
+            let mut bar = Node3D::new_alloc();
+            bar.set_rotation_degrees(Vector3::new(-CAMERA_PITCH, 0.0, 0.0));
+            let rim = 0.05;
+            let back = Color::from_rgb(0.05, 0.02, 0.02);
+            bar.add_child(&strip(BAR_WIDTH + rim, BAR_HEIGHT + rim, back, 1));
+            let fill = strip(BAR_WIDTH, BAR_HEIGHT, Color::from_rgb(0.3, 0.95, 0.3), 2);
+            bar.add_child(&fill);
             let mut root = Node3D::new_alloc();
             root.add_child(&cone);
             root.add_child(&tag);
+            root.add_child(&bar);
             self.base_mut().add_child(&root);
-            self.enemy_figures.push(Figure { root, cone, tag });
+            self.enemy_figures.push(Figure { root, cone, tag, bar, fill });
         }
     }
 
@@ -1078,6 +1155,22 @@ impl MapView {
         if let Some(avatar) = self.avatar.as_mut() {
             let height = PLAYER_HEIGHT / 2.0 - sink(player.tile());
             avatar.set_position(Vector3::new(x, height, y));
+            avatar.set_visible(player.is_alive());
+        }
+        if let Some(ring) = self.reach_ring.as_mut() {
+            // A blow lands on whatever the ring touches.
+            let radius = PLAYER_RADIUS + player.stats().melee_range;
+            ring.set_scale(Vector3::new(radius, 1.0, radius));
+            ring.set_position(Vector3::new(x, 0.05, y));
+            ring.set_visible(self.attacking && player.is_alive());
+        }
+        if let Some(status) = self.status.as_mut() {
+            let text = if player.is_alive() {
+                format!("Hit points {} / {}", player.hit_points(), player.stats().hit_points)
+            } else {
+                "You are dead. Press Enter to start over.".to_string()
+            };
+            status.set_text(&text);
         }
 
         let tagged = self.label.as_ref().is_some_and(|label| label.is_visible());
@@ -1085,10 +1178,13 @@ impl MapView {
         let mut near: Vec<(f32, Focus)> = Vec::new();
         for (enemy, figure) in self.horde.enemies().iter().zip(&mut self.enemy_figures) {
             let (ex, ey) = enemy.position();
-            // The stronger, the bigger: though never wider than the body.
-            let strong = enemy.strength() as f32;
-            let width = (0.7 + 0.03 * strong).min(1.0);
-            let tall = ENEMY_HEIGHT * (0.6 + 0.04 * strong).min(1.8);
+            // Never wider than the body, however big.
+            let (width, height) = match enemy.build() {
+                Build::Small => (0.75, 0.65),
+                Build::Medium => (0.95, 1.0),
+                Build::Large => (1.0, 1.75),
+            };
+            let tall = ENEMY_HEIGHT * height;
             // Sunk in water in proportion to its height.
             let low = sink(enemy.tile()) * tall / PLAYER_HEIGHT;
             figure.root.set_position(Vector3::new(ex, -low, ey));
@@ -1098,8 +1194,15 @@ impl MapView {
                 let mood = usize::from(enemy.mood() == Mood::Chasing);
                 figure.cone.set_material_override(&paint[mood].clone().upcast::<Material>());
             }
+            // What it has left shows once it is hurt.
+            let share = enemy.hit_points() as f32 / enemy.stats().hit_points as f32;
+            figure.bar.set_visible(share < 1.0);
+            figure.bar.set_position(Vector3::new(0.0, tall + 0.2, 0.0));
+            // Shrinking towards the left.
+            figure.fill.set_scale(Vector3::new(share, 1.0, 1.0));
+            figure.fill.set_position(Vector3::new(BAR_WIDTH * (share - 1.0) / 2.0, 0.0, 0.0));
             figure.tag.set_visible(tagged);
-            figure.tag.set_position(Vector3::new(0.0, tall + 0.35, 0.0));
+            figure.tag.set_position(Vector3::new(0.0, tall + 0.6, 0.0));
             figure.tag.set_text(&enemy.strength().to_string());
             let yields = give_way(enemy.strength(), player.strength());
             figure.tag.set_modulate(if yields >= 1.0 {
@@ -1214,6 +1317,83 @@ impl MapView {
         self.avatar = Some(avatar);
     }
 
+    fn add_reach_ring(&mut self) {
+        let mut material = StandardMaterial3D::new_gd();
+        material.set_albedo(Color::from_rgba(1.0, 0.95, 0.6, 0.7));
+        material.set_shading_mode(ShadingMode::UNSHADED);
+        material.set_transparency(Transparency::ALPHA);
+        material.set_flag(Flags::DISABLE_DEPTH_TEST, true);
+        // Of radius 1, to be scaled to the reach.
+        let mut mesh = TorusMesh::new_gd();
+        mesh.set_inner_radius(0.94);
+        mesh.set_outer_radius(1.0);
+        mesh.set_material(&material);
+        let mut ring = MeshInstance3D::new_alloc();
+        ring.set_mesh(&mesh);
+        ring.set_visible(false);
+        self.base_mut().add_child(&ring);
+        self.reach_ring = Some(ring);
+    }
+
+    /// Sends up the damage of each blow from where it landed, and takes away the
+    /// figures of the dead.
+    fn show_blows(&mut self, blows: &[Blow]) {
+        for blow in blows {
+            let mut label = Label3D::new_alloc();
+            label.set_billboard_mode(BillboardMode::ENABLED);
+            label.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
+            label.set_font_size(if blow.fatal { 112 } else { 80 });
+            label.set_outline_size(20);
+            label.set_pixel_size(0.008);
+            label.set_text(&blow.damage.to_string());
+            let color = if blow.on_player {
+                Color::from_rgb(1.0, 0.25, 0.2)
+            } else {
+                Color::from_rgb(1.0, 0.9, 0.3)
+            };
+            label.set_modulate(color);
+            // Above the heads, clear of the health bars.
+            let from = Vector3::new(blow.at.0, FLOAT_FROM, blow.at.1);
+            label.set_position(from);
+            self.base_mut().add_child(&label);
+            self.floaters.push(Floater { label, color, from, age: 0.0 });
+            if blow.fatal {
+                if blow.on_player {
+                    godot_print!("You die.");
+                } else {
+                    godot_print!("An enemy falls.");
+                }
+            }
+        }
+        if blows.iter().any(|blow| blow.fatal && !blow.on_player) {
+            self.sync_figures();
+        }
+    }
+
+    /// Lifts and fades the figures of damage done, dropping the spent ones.
+    fn animate_floaters(&mut self, delta: f32) {
+        self.floaters.retain_mut(|floater| {
+            floater.age += delta;
+            let share = floater.age / FLOAT_TIME;
+            if share >= 1.0 {
+                floater.label.queue_free();
+                return false;
+            }
+            floater.label.set_position(floater.from + Vector3::UP * (FLOAT_RISE * share));
+            let alpha = 1.0 - share * share;
+            let color = floater.color;
+            floater.label.set_modulate(Color::from_rgba(color.r, color.g, color.b, alpha));
+            floater.label.set_outline_modulate(Color::from_rgba(0.0, 0.0, 0.0, alpha));
+            true
+        });
+    }
+
+    fn clear_floaters(&mut self) {
+        for mut floater in self.floaters.drain(..) {
+            floater.label.queue_free();
+        }
+    }
+
     fn add_lighting(&mut self) {
         let mut sun = DirectionalLight3D::new_alloc();
         sun.set_rotation_degrees(Vector3::new(-60.0, -35.0, 0.0));
@@ -1235,8 +1415,19 @@ impl MapView {
         let mut label = Label::new_alloc();
         label.set_position(Vector2::new(12.0, 8.0));
         layer.add_child(&label);
+        // Along the bottom, where it stays when the help is hidden.
+        let mut status = Label::new_alloc();
+        status.add_theme_font_size_override("font_size", 24);
+        status.add_theme_constant_override("outline_size", 6);
+        status.add_theme_color_override("font_outline_color", Color::BLACK);
+        layer.add_child(&status);
+        status.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
+        status.set_v_grow_direction(GrowDirection::BEGIN);
+        status.set_offset(Side::LEFT, 12.0);
+        status.set_offset(Side::BOTTOM, -10.0);
         self.base_mut().add_child(&layer);
         self.label = Some(label);
+        self.status = Some(status);
     }
 }
 
@@ -1247,6 +1438,35 @@ struct Figure {
     cone: Gd<MeshInstance3D>,
     /// Its strength in figures, shown along with the help.
     tag: Gd<Label3D>,
+    /// What it has left, shown once it is hurt, and the part of it that shrinks.
+    bar: Gd<Node3D>,
+    fill: Gd<MeshInstance3D>,
+}
+
+/// A flat strip that shows through everything, those of higher `priority` over
+/// the others.
+fn strip(width: f32, height: f32, color: Color, priority: i32) -> Gd<MeshInstance3D> {
+    let mut material = StandardMaterial3D::new_gd();
+    material.set_albedo(color);
+    material.set_shading_mode(ShadingMode::UNSHADED);
+    material.set_transparency(Transparency::ALPHA);
+    material.set_flag(Flags::DISABLE_DEPTH_TEST, true);
+    material.set_render_priority(priority);
+    let mut mesh = QuadMesh::new_gd();
+    mesh.set_size(Vector2::new(width, height));
+    mesh.set_material(&material);
+    let mut strip = MeshInstance3D::new_alloc();
+    strip.set_mesh(&mesh);
+    strip
+}
+
+/// A figure of damage done, rising from where it was done.
+struct Floater {
+    label: Gd<Label3D>,
+    color: Color,
+    from: Vector3,
+    /// Seconds it has been up.
+    age: f32,
 }
 
 /// What is on screen to announce what is about to happen.

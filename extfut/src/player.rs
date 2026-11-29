@@ -4,6 +4,7 @@
 //! tiles, and a tile `x`, `y` is the unit square centred on those coordinates.
 
 use crate::body::{BODY_RADIUS, Body};
+use crate::combat::{Fighter, Stats};
 use crate::map::{Cover, Map, TilePos};
 use crate::strength;
 
@@ -15,17 +16,54 @@ pub const WALK_SPEED: f32 = 5.0;
 pub const DIG_REACH: f32 = 1.0;
 /// The strength a player starts with.
 pub const PLAYER_STRENGTH: u32 = 10;
+/// What a player starts a fight with, bare-handed.
+pub const PLAYER_STATS: Stats =
+    Stats { hit_points: 100, attack: 8, attack_speed: 1.5, melee_range: 0.4 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Player {
     pub(crate) body: Body,
+    pub(crate) fighter: Fighter,
     strength: u32,
 }
 
 impl Player {
     /// A player standing in the middle of `pos`.
     pub const fn at(pos: TilePos) -> Self {
-        Self { body: Body::at(pos), strength: PLAYER_STRENGTH }
+        Self {
+            body: Body::at(pos),
+            fighter: Fighter::new(PLAYER_STATS),
+            strength: PLAYER_STRENGTH,
+        }
+    }
+
+    pub const fn stats(&self) -> Stats {
+        self.fighter.stats()
+    }
+
+    /// Changes what they fight with, leaving them unhurt.
+    pub fn set_stats(&mut self, stats: Stats) {
+        self.fighter = Fighter::new(stats);
+    }
+
+    /// What is left of them; none once they are dead.
+    pub const fn hit_points(&self) -> u32 {
+        self.fighter.hit_points()
+    }
+
+    /// The dead neither walk, dig nor get in anyone's way.
+    pub const fn is_alive(&self) -> bool {
+        self.fighter.is_alive()
+    }
+
+    /// Takes off hit points. True if that was the end of them.
+    pub fn hurt(&mut self, damage: u32) -> bool {
+        self.fighter.hurt(damage)
+    }
+
+    /// Puts them in the middle of `pos`, as they are.
+    pub fn move_to(&mut self, pos: TilePos) {
+        self.body = Body::at(pos);
     }
 
     /// What settles who gives way when pushing against another.
@@ -75,7 +113,9 @@ impl Player {
     /// way. A direction longer than 1 is shortened to 1, so that diagonals are
     /// no faster; a shorter one walks slower.
     pub fn walk(&mut self, map: &Map, dx: f32, dy: f32, seconds: f32) {
-        self.body.walk(map, dx, dy, WALK_SPEED, seconds);
+        if self.is_alive() {
+            self.body.walk(map, dx, dy, WALK_SPEED, seconds);
+        }
     }
 
     /// Whether the whole body is on passable ground.
@@ -90,7 +130,7 @@ impl Player {
 
     /// Whether the tile `pos` is close enough to dig at.
     pub fn can_reach(&self, pos: TilePos) -> bool {
-        self.body.distance_to(pos) <= DIG_REACH
+        self.is_alive() && self.body.distance_to(pos) <= DIG_REACH
     }
 
     /// Gets the body out of anything it has ended up in, such as fallen rocks:
