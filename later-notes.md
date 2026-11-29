@@ -46,6 +46,22 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
 * Loose items are scattered at random, as a stand-in for placed finds and
   treasure. Value (`ItemKind::value()`) has no use yet.
 
+## Experience and levels
+
+* Only kills give experience. Finds, digging, reaching new places or crossing a
+  river could too, as could using a skill for the skill's own sake.
+* An enemy pays by its size (`Build::experience()`), whatever its strength and
+  however far the player has outgrown it. Payment could scale with both.
+* Critters pay a little and come back whenever the map is populated afresh, so
+  they could be farmed.
+* A level adds hit points and attack by itself. Strength stays as set (it
+  settles pushing and carrying). Choosing what grows, and skills such as
+  swimming, are open.
+* Enemies do not grow with the player or with how far on the map is.
+* There is a top level (`MAX_LEVEL`).
+* A new seed or starting over begins at level 1 again. Nothing is saved.
+* Dying costs nothing beyond that.
+
 ## How much a flood warning reveals
 
 A pending river currently marks its **whole course**, even through solid rock

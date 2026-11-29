@@ -93,6 +93,10 @@ const FLOAT_FROM: f32 = 1.8;
 /// Seconds it stays up, and how far it rises meanwhile.
 const FLOAT_TIME: f32 = 0.7;
 const FLOAT_RISE: f32 = 0.9;
+/// How far north of a kill, in tiles, word of the experience for it starts, and
+/// how far north of that word of a new level.
+const EXPERIENCE_ABOVE: f32 = 0.9;
+const LEVEL_ABOVE: f32 = 1.1;
 /// Gives enemies their own run of luck, apart from the map's.
 const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
 /// Likewise for critters.
@@ -333,10 +337,14 @@ impl INode3D for MapView {
         self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT);
         // The others take part in the player's walking, being in the way of it.
         let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
+        // The level the player climbed to this frame, if they did.
+        let mut climbed = None;
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             let delta = delta as f32;
             self.horde.update_with(map, player, &mut self.flock, heading, delta);
+            let level = player.level();
             blows = self.horde.fight_with(map, player, &mut self.flock, self.attacking, delta);
+            climbed = Some(player.level()).filter(|&now| now > level);
             for remains in self.flock.take_remains() {
                 self.ground.put(remains);
                 changed = true;
@@ -345,6 +353,7 @@ impl INode3D for MapView {
         }
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
+        self.show_experience(&blows, climbed);
         if changed || pickups.iter().any(|pickup| pickup.taken > 0) {
             self.sync_items();
         }
@@ -746,6 +755,18 @@ impl MapView {
     #[func]
     pub fn player_hit_points(&self) -> i64 {
         self.player.as_ref().map_or(0, |player| i64::from(player.hit_points()))
+    }
+
+    /// The player's level, from 1 up.
+    #[func]
+    pub fn player_level(&self) -> i64 {
+        self.player.as_ref().map_or(1, |player| i64::from(player.level()))
+    }
+
+    /// All the experience the player has gathered.
+    #[func]
+    pub fn player_experience(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| i64::from(player.experience().total()))
     }
 
     /// What each enemy has left, in the order of their positions.
@@ -1541,7 +1562,11 @@ impl MapView {
             } else {
                 "You are dead. Press Enter to start over.".to_string()
             };
-            status.set_text(&format!("{text}     Carrying {}", load(player)));
+            status.set_text(&format!(
+                "{}     {text}     Carrying {}",
+                standing(player),
+                load(player)
+            ));
         }
 
         let tagged = self.label.as_ref().is_some_and(|label| label.is_visible());
@@ -1785,6 +1810,29 @@ impl MapView {
         }
     }
 
+    /// Tells of the experience the blows brought in, and of the level reached,
+    /// if it is a new one.
+    fn show_experience(&mut self, blows: &[Blow], climbed: Option<u32>) {
+        let Some((x, mut top)) = self.player.as_ref().map(Player::position) else {
+            return;
+        };
+        for blow in blows.iter().filter(|blow| blow.experience > 0) {
+            // Just above the damage of the blow that earned it.
+            let (kill_x, kill_y) = blow.at;
+            let above = kill_y - EXPERIENCE_ABOVE;
+            let text = format!("+{} xp", blow.experience);
+            self.float((kill_x, above), &text, Color::from_rgb(0.5, 0.8, 1.0), 64);
+            top = top.min(above);
+        }
+        if let Some(level) = climbed {
+            godot_print!("You reach level {level}.");
+            // Further up the screen than all of that.
+            let gold = Color::from_rgb(1.0, 0.75, 0.15);
+            self.float((x, top - LEVEL_ABOVE), &format!("Level {level}!"), gold, 128);
+            self.draw(); // for the attack in the help text
+        }
+    }
+
     /// Sends a short text up from a spot on the floor.
     fn float(&mut self, at: (f32, f32), text: &str, color: Color, size: i32) {
         let mut label = Label3D::new_alloc();
@@ -1949,6 +1997,16 @@ impl CritterFigure {
 /// A weight in grams, as kilograms.
 fn kilograms(grams: u32) -> String {
     format!("{:.2} kg", f64::from(grams) / 1000.0)
+}
+
+/// The player's level, and how far they are towards the next.
+fn standing(player: &Player) -> String {
+    let experience = player.experience();
+    let towards = match experience.progress() {
+        Some((gathered, needed)) => format!("XP {gathered} / {needed}"),
+        None => format!("XP {} (top level)", experience.total()),
+    };
+    format!("Level {}   {towards}", experience.level())
 }
 
 /// What the player carries against what they can.

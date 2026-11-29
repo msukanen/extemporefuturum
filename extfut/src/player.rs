@@ -5,6 +5,7 @@
 
 use crate::body::{BODY_RADIUS, Body};
 use crate::combat::{Fighter, Stats};
+use crate::experience::Experience;
 use crate::inventory::{Inventory, Stack};
 use crate::item::ItemKind;
 use crate::map::{Cover, Map, TilePos};
@@ -25,6 +26,10 @@ pub const CARRY_PER_STRENGTH: u32 = 1_000;
 /// What a player starts a fight with, bare-handed.
 pub const PLAYER_STATS: Stats =
     Stats { hit_points: 100, attack: 8, attack_speed: 1.5, melee_range: 0.4 };
+/// Hit points each level climbed adds.
+pub const HIT_POINTS_PER_LEVEL: u32 = 10;
+/// Attack each level climbed adds.
+pub const ATTACK_PER_LEVEL: u32 = 1;
 
 /// What came of trying to use an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +48,7 @@ pub struct Player {
     pub(crate) fighter: Fighter,
     strength: u32,
     inventory: Inventory,
+    experience: Experience,
 }
 
 impl Player {
@@ -53,6 +59,7 @@ impl Player {
             fighter: Fighter::new(PLAYER_STATS),
             strength: PLAYER_STRENGTH,
             inventory: Inventory::new(),
+            experience: Experience::new(),
         }
     }
 
@@ -60,7 +67,8 @@ impl Player {
         self.fighter.stats()
     }
 
-    /// Changes what they fight with, leaving them unhurt.
+    /// Changes what they fight with, leaving them unhurt. Levels climbed after
+    /// this add to it.
     pub fn set_stats(&mut self, stats: Stats) {
         self.fighter = Fighter::new(stats);
     }
@@ -84,6 +92,27 @@ impl Player {
     /// dead. Returns how many were given back.
     pub fn heal(&mut self, amount: u32) -> u32 {
         self.fighter.heal(amount)
+    }
+
+    /// What they have learned the hard way.
+    pub const fn experience(&self) -> Experience {
+        self.experience
+    }
+
+    pub const fn level(&self) -> u32 {
+        self.experience.level()
+    }
+
+    /// Adds experience, growing tougher by [HIT_POINTS_PER_LEVEL] and
+    /// [ATTACK_PER_LEVEL] for each level that climbs, and returns how many did.
+    /// The dead learn nothing.
+    pub fn gain_experience(&mut self, points: u32) -> u32 {
+        if !self.is_alive() {
+            return 0;
+        }
+        let levels = self.experience.gain(points);
+        self.fighter.toughen(levels * HIT_POINTS_PER_LEVEL, levels * ATTACK_PER_LEVEL);
+        levels
     }
 
     /// What they are carrying.

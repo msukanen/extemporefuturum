@@ -83,6 +83,15 @@ impl Build {
         };
         Stats { hit_points, attack, attack_speed, melee_range }
     }
+
+    /// Experience there is in killing one of this size.
+    pub const fn experience(self) -> u32 {
+        match self {
+            Self::Small => 5,
+            Self::Medium => 15,
+            Self::Large => 60,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -404,7 +413,8 @@ impl Horde {
     /// Lets `seconds` of fighting pass. Every enemy with the player in range
     /// strikes at its own pace, as does the player while `attacking`, at
     /// whichever enemy in range is nearest, or failing any the nearest critter.
-    /// The dead are gone at once. Returns the blows that landed, in order.
+    /// The dead are gone at once, and the player gains the experience for those
+    /// they kill. Returns the blows that landed, in order.
     ///
     /// This moves nobody; that is for [Horde::update_with].
     pub fn fight_with(
@@ -449,6 +459,7 @@ impl Horde {
                         at: player.position(),
                         damage: enemy.stats().attack,
                         fatal,
+                        experience: 0,
                     });
                 } else {
                     enemy.fighter.hold_back();
@@ -461,13 +472,17 @@ impl Horde {
 
     /// Lands the player's blow on enemy number `index`.
     fn strike(&mut self, index: usize, player: &mut Player) -> Blow {
+        // What this blow does, before any level it earns adds to the next.
+        let damage = player.stats().attack;
         let enemy = &mut self.enemies[index];
         let fatal = player.fighter.strike(&mut enemy.fighter);
         let at = enemy.position();
+        let mut experience = 0;
         if fatal {
-            self.enemies.remove(index);
+            experience = self.enemies.remove(index).build.experience();
+            player.gain_experience(experience);
         }
-        Blow { target: Target::Enemy, at, damage: player.stats().attack, fatal }
+        Blow { target: Target::Enemy, at, damage, fatal, experience }
     }
 
     /// The nearest enemy that the player could hit from where they are.

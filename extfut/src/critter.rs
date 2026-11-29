@@ -22,6 +22,8 @@ pub const CRITTER_RADIUS: f32 = 0.22;
 /// A critter has some hit points and nothing to fight with.
 pub const CRITTER_STATS: Stats =
     Stats { hit_points: 12, attack: 0, attack_speed: 0.0, melee_range: 0.0 };
+/// Experience there is in killing one.
+pub const CRITTER_EXPERIENCE: u32 = 2;
 /// What settles who gives way when a critter is pushed.
 pub const CRITTER_STRENGTH: u32 = 2;
 /// Tiles covered per second on dry floor when nothing is the matter.
@@ -424,16 +426,21 @@ impl Flock {
 
     /// Lands the player's blow on critter number `index`.
     pub(crate) fn strike(&mut self, index: usize, player: &mut Player) -> Blow {
+        // What this blow does, before any level it earns adds to the next.
+        let damage = player.stats().attack;
         let critter = &mut self.critters[index];
         let fatal = player.fighter.strike(&mut critter.fighter);
         let at = critter.position();
+        let mut experience = 0;
         if fatal {
             self.critters.remove(index);
             self.remains.push(Pile::new(&RAW_MEAT, 1, at));
+            experience = CRITTER_EXPERIENCE;
+            player.gain_experience(experience);
         } else {
             critter.startle();
         }
-        Blow { target: Target::Critter, at, damage: player.stats().attack, fatal }
+        Blow { target: Target::Critter, at, damage, fatal, experience }
     }
 }
 

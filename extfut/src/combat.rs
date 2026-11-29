@@ -38,6 +38,8 @@ pub struct Blow {
     pub damage: u32,
     /// Whether it killed.
     pub fatal: bool,
+    /// Experience the player got for it: none unless they killed with it.
+    pub experience: u32,
 }
 
 /// Slack for rounding when seeing whether it is time for another blow.
@@ -83,6 +85,18 @@ impl Fighter {
         let gained = amount.min(self.stats.hit_points - self.hit_points);
         self.hit_points += gained;
         gained
+    }
+
+    /// Makes them harder to kill and to withstand. The hit points added come
+    /// filled, but what was missing stays missing. Nothing changes the dead.
+    pub fn toughen(&mut self, hit_points: u32, attack: u32) {
+        if !self.is_alive() {
+            return;
+        }
+        let whole = self.stats.hit_points.saturating_add(hit_points);
+        self.hit_points += whole - self.stats.hit_points;
+        self.stats.hit_points = whole;
+        self.stats.attack = self.stats.attack.saturating_add(attack);
     }
 
     /// Takes off hit points. True if that was the end of them.

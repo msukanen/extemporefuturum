@@ -60,6 +60,8 @@ yet.
 | Eating (munch, then a content sigh) | Food gives hit points back | `Used::Ate` from `Player::use_item()` | built |
 | Not hungry grunt, or "what do I do with this?" | Using an item to no effect | `Used::NotHurt`, `Used::Useless` | built |
 | Weapons (swing and hit, by kind) | Fights, once there is equipment | - | planned |
+| Soft chime | A kill brings experience | `Blow::experience` above 0 | built |
+| Fanfare | A level is reached | `Player::level()` rising | built |
 
 ## Enemies
 
