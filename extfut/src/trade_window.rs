@@ -1,5 +1,5 @@
-//! The window for trading: the trader's wares on the left, the player's on the
-//! right.
+//! The window for trading: on the left the trader's wares, and below them what
+//! the player has sold to that trader; on the right the player's own.
 //!
 //! It keeps track of what is picked and held, and asks for what should change
 //! hands. The rules of that are the [Trader]'s business.
@@ -18,8 +18,8 @@ use crate::player::Player;
 use crate::trade::{Deal, NoDeal, Trader, price_asked, price_paid};
 use crate::view::{kilograms, load};
 
-/// Stacks each side lists at once.
-const ROWS: usize = 10;
+/// Lines each side lists at once.
+const ROWS: usize = 11;
 const COLUMN_WIDTH: f32 = 430.0;
 /// Seconds the mouse is held on an item before it changes hands, and from then
 /// on between one and the next.
@@ -39,11 +39,21 @@ impl Party {
     const BOTH: [Self; 2] = [Self::Trader, Self::Player];
 }
 
+/// Where a listed stack is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shelf {
+    /// The trader's own wares, to be bought.
+    Stock,
+    /// What the player has sold to them, to be bought back.
+    Sold,
+    /// The player's, to be sold.
+    Pack,
+}
+
 /// A wish for items to change hands.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Order {
-    /// Whose they are: the player's to sell, or the trader's to be bought.
-    pub from: Party,
+    pub from: Shelf,
     /// The stack they are in.
     pub index: usize,
     /// How many; as many as can be, if more than that.
@@ -58,13 +68,48 @@ pub(crate) enum Pressed {
     Order(Order),
 }
 
+/// A stack as listed on a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Listed {
+    shelf: Shelf,
+    index: usize,
+    kind: &'static ItemKind,
+    count: u32,
+}
+
+impl Listed {
+    /// Whether this is the same stack of the same thing, however many are left.
+    fn is(self, other: Self) -> bool {
+        (self.shelf, self.index, self.kind) == (other.shelf, other.index, other.kind)
+    }
+
+    /// What one of them costs, or brings in.
+    fn price(self) -> u32 {
+        match self.shelf {
+            Shelf::Stock => price_asked(self.kind),
+            Shelf::Sold | Shelf::Pack => price_paid(self.kind),
+        }
+    }
+}
+
+/// One line of a side.
+#[derive(Debug, Clone, Copy)]
+enum Line {
+    Item(Listed),
+    /// Introduces what follows.
+    Heading(&'static str),
+    /// Stands for there being nothing.
+    Empty(&'static str),
+}
+
 /// The mouse being held on an item.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
-    from: Party,
-    index: usize,
+    party: Party,
+    /// The line it is on.
+    line: usize,
     /// What was there when it began.
-    kind: &'static ItemKind,
+    item: Listed,
     all: bool,
     /// Seconds held, and the figure at which the next one goes.
     held: f32,
@@ -84,12 +129,56 @@ struct Column {
     header: Gd<Label>,
     rows: Vec<Row>,
     footer: Gd<Label>,
-    /// The stack picked out on this side.
+    /// The line picked out on this side, which has an item if any line does.
     picked: usize,
-    /// The stack in the topmost row.
+    /// The line in the topmost row.
     first: usize,
-    /// What each stack held when last shown.
-    kinds: Vec<&'static ItemKind>,
+    /// What there was when last shown.
+    lines: Vec<Line>,
+}
+
+impl Column {
+    fn item(&self, line: usize) -> Option<Listed> {
+        match self.lines.get(line) {
+            Some(&Line::Item(item)) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Picks the next item up or down, if there is one that way.
+    fn step(&mut self, down: bool) {
+        let item = |&line: &usize| self.item(line).is_some();
+        let next = if down {
+            (self.picked + 1..self.lines.len()).find(item)
+        } else {
+            (0..self.picked).rev().find(item)
+        };
+        self.picked = next.unwrap_or(self.picked);
+    }
+
+    /// Takes in new lines, keeping an item picked and in view.
+    fn fill(&mut self, lines: Vec<Line>) {
+        self.lines = lines;
+        let last = self.lines.len().saturating_sub(1);
+        self.picked = self.picked.min(last);
+        // Where the picked one is gone, the one before it, or else after.
+        if self.item(self.picked).is_none() {
+            let item = |&line: &usize| self.item(line).is_some();
+            let near = (0..self.picked)
+                .rev()
+                .find(item)
+                .or_else(|| (self.picked + 1..=last).find(item));
+            self.picked = near.unwrap_or(0);
+        }
+        // Scrolled no more than it takes to keep the picked one in view, so
+        // that clicking never moves anything; all the way up for the first of
+        // them, to show what comes before it.
+        let first_item = (0..self.picked).all(|line| self.item(line).is_none());
+        let top = if first_item { 0 } else { self.first.min(self.picked) };
+        self.first = top
+            .max((self.picked + 1).saturating_sub(ROWS))
+            .min(self.lines.len().saturating_sub(ROWS));
+    }
 }
 
 pub(crate) struct TradeWindow {
@@ -112,7 +201,7 @@ impl TradeWindow {
         let mut style = StyleBoxFlat::new_gd();
         // Solid, for the help text lies behind it.
         style.set_bg_color(Color::from_rgb(0.03, 0.03, 0.05));
-        style.set_content_margin_all(14.0);
+        style.set_content_margin_all(12.0);
         style.set_border_width_all(2);
         style.set_border_color(Color::from_rgb(0.45, 0.35, 0.65));
         let mut frame = PanelContainer::new_alloc();
@@ -120,7 +209,8 @@ impl TradeWindow {
         frame.set_visible(false);
 
         let mut whole = VBoxContainer::new_alloc();
-        whole.add_theme_constant_override("separation", 8);
+        // Close set, to stay clear of the status line below.
+        whole.add_theme_constant_override("separation", 5);
         let mut title = text("Trade   (O / Esc: close)");
         title.add_theme_font_size_override("font_size", 20);
         whole.add_child(&title);
@@ -139,7 +229,7 @@ impl TradeWindow {
             let footer = dim("");
             holder.add_child(&footer);
             sides.add_child(&holder);
-            Column { header, rows, footer, picked: 0, first: 0, kinds: Vec::new() }
+            Column { header, rows, footer, picked: 0, first: 0, lines: Vec::new() }
         });
         whole.add_child(&sides);
         let about = text("");
@@ -148,7 +238,7 @@ impl TradeWindow {
         message.add_theme_color_override("font_color", Color::from_rgb(1.0, 0.85, 0.35));
         whole.add_child(&message);
         whole.add_child(&dim(
-            "Up / Down: choose   Tab: other side   Right: buy   Left: sell\n\
+            "Up / Down: choose   Tab: other side   Right: buy or buy back   Left: sell\n\
              Shift: the whole stack   Or hold the mouse on an item to trade it",
         ));
         frame.add_child(&whole);
@@ -202,10 +292,14 @@ impl TradeWindow {
     }
 
     /// Tells what came of an order.
-    pub fn report(&mut self, from: Party, outcome: Result<Deal, NoDeal>) {
+    pub fn report(&mut self, from: Shelf, outcome: Result<Deal, NoDeal>) {
         let words = match outcome {
             Ok(Deal { kind, count, coins }) => {
-                let verb = if from == Party::Player { "Sold" } else { "Bought" };
+                let verb = match from {
+                    Shelf::Stock => "Bought",
+                    Shelf::Sold => "Bought back",
+                    Shelf::Pack => "Sold",
+                };
                 format!("{verb} {count} x {} for {}.", kind.name(), money(coins))
             }
             Err(refusal) => match refusal {
@@ -229,54 +323,49 @@ impl TradeWindow {
             format!(
                 "Trader   {}\nPack {} of {}",
                 money(trader.coins()),
-                kilograms(trader.stock().grams()),
+                kilograms(trader.grams()),
                 kilograms(crate::trade::TRADER_CARRY)
             ),
             format!("You   {}\nCarrying {}", money(player.coins()), load(player)),
         ];
-        let stacks: [&[Stack]; 2] = [trader.stock().stacks(), player.inventory().stacks()];
-        for ((party, header), stacks) in Party::BOTH.into_iter().zip(headers).zip(stacks) {
+        let mut theirs = lines(Shelf::Stock, trader.stock().stacks(), "Nothing for sale.");
+        if !trader.sold().is_empty() {
+            theirs.push(Line::Heading("Sold by you, to be had back:"));
+            theirs.extend(lines(Shelf::Sold, trader.sold().stacks(), ""));
+        }
+        let mine = lines(Shelf::Pack, player.inventory().stacks(), "Nothing at all.");
+
+        let sides = Party::BOTH.into_iter().zip(headers).zip([theirs, mine]);
+        for ((party, header), lines) in sides {
             let focused = party == self.focus;
-            let held = self.hold.filter(|hold| hold.from == party);
+            let held = self.hold.filter(|hold| hold.party == party);
             let column = &mut self.columns[party as usize];
             column.header.set_text(&header);
-            column.kinds = stacks.iter().map(Stack::kind).collect();
-            // Scrolled no more than it takes to keep the picked one in view, so
-            // that clicking never moves anything.
-            column.picked = column.picked.min(stacks.len().saturating_sub(1));
-            column.first = column
-                .first
-                .min(column.picked)
-                .max((column.picked + 1).saturating_sub(ROWS))
-                .min(stacks.len().saturating_sub(ROWS));
+            column.fill(lines);
             for (at, row) in column.rows.iter_mut().enumerate() {
-                let index = column.first + at;
-                let (cells, wanted) = match stacks.get(index) {
-                    Some(stack) => {
-                        let kind = stack.kind();
-                        let price = match party {
-                            Party::Trader => price_asked(kind),
-                            Party::Player => price_paid(kind),
+                let line = column.first + at;
+                let (cells, ink) = match column.lines.get(line) {
+                    Some(&Line::Item(item)) => {
+                        let price = match item.price() {
+                            0 => "-".to_string(),
+                            price => money(price),
                         };
-                        let price = if price == 0 { "-".to_string() } else { money(price) };
-                        let cells =
-                            [kind.name().to_string(), format!("x {}", stack.count()), price];
-                        (cells, true)
+                        let name = item.kind.name().to_string();
+                        ([name, format!("x {}", item.count), price], Color::WHITE)
                     }
-                    None => {
-                        let empty = match party {
-                            Party::Trader => "Nothing for sale.",
-                            Party::Player => "Nothing at all.",
-                        };
-                        let name = if index == 0 { empty } else { "" };
-                        ([name.to_string(), String::new(), String::new()], false)
+                    Some(&Line::Heading(words)) => {
+                        (only(words), Color::from_rgb(0.75, 0.62, 1.0))
                     }
+                    Some(&Line::Empty(words)) => (only(words), Color::from_rgb(0.62, 0.62, 0.66)),
+                    None => (only(""), Color::WHITE),
                 };
                 for (cell, words) in row.cells.iter_mut().zip(cells) {
                     cell.set_text(&words);
+                    cell.set_modulate(ink);
                 }
-                let picked = wanted && index == column.picked;
-                let color = match held.filter(|hold| wanted && hold.index == index) {
+                let is_item = matches!(column.lines.get(line), Some(Line::Item(_)));
+                let picked = is_item && line == column.picked;
+                let color = match held.filter(|hold| picked && hold.line == line) {
                     // Filling up until it goes.
                     Some(hold) => {
                         let share = 1.0 - (hold.due - hold.held) / hold.span;
@@ -290,8 +379,12 @@ impl TradeWindow {
                 };
                 row.paint.set_bg_color(color);
             }
-            let above = column.first;
-            let below = stacks.len().saturating_sub(column.first + ROWS);
+            let items = |lines: &[Line]| {
+                lines.iter().filter(|line| matches!(line, Line::Item(_))).count()
+            };
+            let above = items(&column.lines[..column.first]);
+            let shown = (column.first + ROWS).min(column.lines.len());
+            let below = items(&column.lines[shown..]);
             column.footer.set_text(&match (above, below) {
                 (0, 0) => String::new(),
                 (above, 0) => format!("... {above} more above"),
@@ -299,9 +392,9 @@ impl TradeWindow {
                 (above, below) => format!("... {above} more above, {below} below"),
             });
         }
-        let picked = stacks[self.focus as usize].get(self.columns[self.focus as usize].picked);
-        self.about.set_text(&match picked {
-            Some(stack) => about(stack.kind()),
+        let column = &self.columns[self.focus as usize];
+        self.about.set_text(&match column.item(column.picked) {
+            Some(item) => about(item),
             None => "\n\n".to_string(),
         });
     }
@@ -311,13 +404,12 @@ impl TradeWindow {
         let focus = self.focus;
         let column = &mut self.columns[focus as usize];
         let count = if shift { u32::MAX } else { 1 };
-        let order = Order { from: focus, index: column.picked, count };
+        let order = column
+            .item(column.picked)
+            .map(|item| Order { from: item.shelf, index: item.index, count });
         match key {
-            Key::UP => column.picked = column.picked.saturating_sub(1),
-            Key::DOWN => {
-                let last = column.kinds.len().saturating_sub(1);
-                column.picked = (column.picked + 1).min(last);
-            }
+            Key::UP => column.step(false),
+            Key::DOWN => column.step(true),
             Key::TAB => {
                 self.focus = match focus {
                     Party::Trader => Party::Player,
@@ -325,8 +417,12 @@ impl TradeWindow {
                 }
             }
             // Towards the trader, and towards the player.
-            Key::LEFT if focus == Party::Player => return Pressed::Order(order),
-            Key::RIGHT if focus == Party::Trader => return Pressed::Order(order),
+            Key::LEFT if focus == Party::Player => {
+                return order.map_or(Pressed::Taken, Pressed::Order);
+            }
+            Key::RIGHT if focus == Party::Trader => {
+                return order.map_or(Pressed::Taken, Pressed::Order);
+            }
             Key::LEFT => self.say("Tab to your own side to sell."),
             Key::RIGHT => self.say("Tab to the trader's side to buy."),
             // Kept from doing anything drastic behind the window.
@@ -344,16 +440,15 @@ impl TradeWindow {
     /// The left button going down: picks the item under it and starts holding it.
     pub fn press(&mut self, at: Vector2, shift: bool) {
         self.hold = None;
-        let Some((party, index)) = self.item_at(at) else {
+        let Some((party, line, item)) = self.item_at(at) else {
             return;
         };
         self.focus = party;
-        let column = &mut self.columns[party as usize];
-        column.picked = index;
+        self.columns[party as usize].picked = line;
         self.hold = Some(Hold {
-            from: party,
-            index,
-            kind: column.kinds[index],
+            party,
+            line,
+            item,
             all: shift,
             held: 0.0,
             due: HOLD_FIRST,
@@ -369,7 +464,9 @@ impl TradeWindow {
     /// The pointer moving: leaving the held item lets go of it.
     pub fn motion(&mut self, at: Vector2) {
         if let Some(hold) = self.hold
-            && self.item_at(at) != Some((hold.from, hold.index))
+            && !self
+                .item_at(at)
+                .is_some_and(|(party, line, _)| (party, line) == (hold.party, hold.line))
         {
             self.hold = None;
         }
@@ -382,12 +479,7 @@ impl TradeWindow {
             let rect = column.header.get_global_rect();
             if (rect.position.x..rect.position.x + COLUMN_WIDTH).contains(&at.x) {
                 self.focus = party;
-                let last = column.kinds.len().saturating_sub(1);
-                column.picked = if down {
-                    (column.picked + 1).min(last)
-                } else {
-                    column.picked.saturating_sub(1)
-                };
+                column.step(down);
                 self.hold = None;
             }
         }
@@ -397,7 +489,8 @@ impl TradeWindow {
     pub fn tick(&mut self, seconds: f32) -> Option<Order> {
         let hold = self.hold.as_mut()?;
         // The item that was there may have run out, bringing up another.
-        if self.columns[hold.from as usize].kinds.get(hold.index) != Some(&hold.kind) {
+        let there = self.columns[hold.party as usize].item(hold.line);
+        if !there.is_some_and(|there| there.is(hold.item)) {
             self.hold = None;
             return None;
         }
@@ -408,15 +501,15 @@ impl TradeWindow {
         hold.due += HOLD_REPEAT;
         hold.span = HOLD_REPEAT;
         let count = if hold.all { u32::MAX } else { 1 };
-        Some(Order { from: hold.from, index: hold.index, count })
+        Some(Order { from: hold.item.shelf, index: hold.item.index, count })
     }
 
     fn say(&mut self, words: &str) {
         self.message.set_text(words);
     }
 
-    /// The side and stack of the item shown at a point on the screen.
-    fn item_at(&self, at: Vector2) -> Option<(Party, usize)> {
+    /// The side, line and item shown at a point on the screen.
+    fn item_at(&self, at: Vector2) -> Option<(Party, usize, Listed)> {
         if !self.open {
             return None;
         }
@@ -426,10 +519,26 @@ impl TradeWindow {
                 .rows
                 .iter()
                 .position(|row| row.frame.get_global_rect().contains_point(at))?;
-            let index = column.first + row;
-            (index < column.kinds.len()).then_some((party, index))
+            let line = column.first + row;
+            Some((party, line, column.item(line)?))
         })
     }
+}
+
+/// The lines listing the stacks on one shelf, or saying there are none.
+fn lines(shelf: Shelf, stacks: &[Stack], empty: &'static str) -> Vec<Line> {
+    if stacks.is_empty() {
+        return vec![Line::Empty(empty)];
+    }
+    let listed = |(index, stack): (usize, &Stack)| {
+        Line::Item(Listed { shelf, index, kind: stack.kind(), count: stack.count() })
+    };
+    stacks.iter().enumerate().map(listed).collect()
+}
+
+/// The cells of a line with nothing but words on it.
+fn only(words: &str) -> [String; 3] {
+    [words.to_string(), String::new(), String::new()]
 }
 
 /// An amount of money in words.
@@ -437,8 +546,9 @@ pub(crate) fn money(coins: u32) -> String {
     if coins == 1 { "1 coin".to_string() } else { format!("{coins} coins") }
 }
 
-/// A few lines about a kind of item.
-fn about(kind: &ItemKind) -> String {
+/// A few lines about a listed item.
+fn about(item: Listed) -> String {
+    let kind = item.kind;
     let use_of_it = if kind.heals() > 0 {
         format!("food, gives back {} hit points", kind.heals())
     } else if kind.materials().is_empty() {
@@ -463,6 +573,8 @@ fn about(kind: &ItemKind) -> String {
     };
     let prices = if kind.value() == 0 {
         "Of no interest to the trader.".to_string()
+    } else if item.shelf == Shelf::Sold {
+        format!("Yours for {} apiece, which is what you got for it.", money(item.price()))
     } else {
         format!(
             "The trader asks {} for one, and pays {}.",

@@ -1,8 +1,10 @@
 //! Travelling traders: what they carry, how trading with them goes, and their
 //! comings and goings.
 //!
-//! Neither their packs nor their purses are bottomless. Like the map, this is
-//! plain Rust with no Godot types.
+//! Neither their packs nor their purses are bottomless. What the player sells
+//! to a trader can be bought back from that one, for as long as they are about.
+//!
+//! Like the map, this is plain Rust with no Godot types.
 
 use crate::body::{BODY_RADIUS, Body};
 use crate::combat::clear_between;
@@ -100,13 +102,20 @@ pub enum NoDeal {
 pub struct Trader {
     pub(crate) body: Body,
     stock: Inventory,
+    /// What the player has sold to them, kept apart from the rest.
+    sold: Inventory,
     coins: u32,
 }
 
 impl Trader {
     /// A trader in the middle of `pos` with empty pack and purse.
     pub const fn at(pos: TilePos) -> Self {
-        Self { body: Body::at(pos), stock: Inventory::new(), coins: 0 }
+        Self {
+            body: Body::at(pos),
+            stock: Inventory::new(),
+            sold: Inventory::new(),
+            coins: 0,
+        }
     }
 
     /// A trader in the middle of `pos` with whatever luck has given them to sell,
@@ -122,16 +131,31 @@ impl Trader {
         trader
     }
 
-    /// What they have for sale.
+    /// What they have for sale of their own.
     pub const fn stock(&self) -> &Inventory {
         &self.stock
     }
 
-    /// Puts up to `count` items in their pack, as far as it has room, and
-    /// returns how many went in.
+    /// What the player has sold to them, to be had back for what they paid.
+    pub const fn sold(&self) -> &Inventory {
+        &self.sold
+    }
+
+    /// What their pack weighs, with all of that in it.
+    pub fn grams(&self) -> u32 {
+        self.stock.grams().saturating_add(self.sold.grams())
+    }
+
+    /// Puts up to `count` items of their own in their pack, as far as it has
+    /// room, and returns how many went in.
     pub fn add_stock(&mut self, kind: &'static ItemKind, count: u32) -> u32 {
-        let room = TRADER_CARRY.saturating_sub(self.stock.grams());
+        let room = self.room();
         self.stock.add(kind, count, room)
+    }
+
+    /// Grams their pack still has room for.
+    fn room(&self) -> u32 {
+        TRADER_CARRY.saturating_sub(self.grams())
     }
 
     /// The money they have.
@@ -160,7 +184,8 @@ impl Trader {
     }
 
     /// Has the player sell up to `count` items from their stack number `index`:
-    /// as many of those as the trader can pay for and carry.
+    /// as many of those as the trader can pay for and carry. They end up among
+    /// what has been [sold](Trader::sold).
     pub fn player_sells(
         &mut self,
         map: &Map,
@@ -183,12 +208,13 @@ impl Trader {
         if count == 0 {
             return Err(NoDeal::TraderShort);
         }
-        let count = count.min(TRADER_CARRY.saturating_sub(self.stock.grams()) / kind.grams());
+        let count = count.min(self.room() / kind.grams());
         if count == 0 {
             return Err(NoDeal::TraderLoaded);
         }
         player.remove_items(index, count).ok_or(NoDeal::Nothing)?;
-        self.add_stock(kind, count);
+        let room = self.room();
+        self.sold.add(kind, count, room);
         let coins = price * count;
         self.coins -= coins;
         player.earn(coins);
@@ -205,30 +231,21 @@ impl Trader {
         count: u32,
     ) -> Result<Deal, NoDeal> {
         self.open_to(map, player)?;
-        let stack = *self.stock.stacks().get(index).ok_or(NoDeal::Nothing)?;
-        let kind = stack.kind();
-        let count = count.min(stack.count());
-        if count == 0 {
-            return Err(NoDeal::Nothing);
-        }
-        let price = price_asked(kind);
-        if price == 0 {
-            return Err(NoDeal::Worthless);
-        }
-        let count = count.min(player.coins() / price);
-        if count == 0 {
-            return Err(NoDeal::PlayerShort);
-        }
-        let count = player.pick_up(kind, count);
-        if count == 0 {
-            return Err(NoDeal::PlayerLoaded);
-        }
-        self.stock.remove(index, count);
-        let coins = price * count;
-        // Never more than they have, going by the count above.
-        player.pay(coins);
-        self.coins = self.coins.saturating_add(coins);
-        Ok(Deal { kind, count, coins })
+        hand_over(&mut self.stock, &mut self.coins, price_asked, player, index, count)
+    }
+
+    /// Has the player buy back up to `count` items from stack number `index` of
+    /// what they have [sold](Trader::sold), for what they got for them: as many
+    /// as they can pay for and carry.
+    pub fn player_buys_back(
+        &mut self,
+        map: &Map,
+        player: &mut Player,
+        index: usize,
+        count: u32,
+    ) -> Result<Deal, NoDeal> {
+        self.open_to(map, player)?;
+        hand_over(&mut self.sold, &mut self.coins, price_paid, player, index, count)
     }
 
     fn open_to(&self, map: &Map, player: &Player) -> Result<(), NoDeal> {
@@ -240,6 +257,42 @@ impl Trader {
             Ok(())
         }
     }
+}
+
+/// Sells the player up to `count` items from stack number `index` of `wares`,
+/// each for what `price` says, the money going into `purse`.
+fn hand_over(
+    wares: &mut Inventory,
+    purse: &mut u32,
+    price: fn(&ItemKind) -> u32,
+    player: &mut Player,
+    index: usize,
+    count: u32,
+) -> Result<Deal, NoDeal> {
+    let stack = *wares.stacks().get(index).ok_or(NoDeal::Nothing)?;
+    let kind = stack.kind();
+    let count = count.min(stack.count());
+    if count == 0 {
+        return Err(NoDeal::Nothing);
+    }
+    let price = price(kind);
+    if price == 0 {
+        return Err(NoDeal::Worthless);
+    }
+    let count = count.min(player.coins() / price);
+    if count == 0 {
+        return Err(NoDeal::PlayerShort);
+    }
+    let count = player.pick_up(kind, count);
+    if count == 0 {
+        return Err(NoDeal::PlayerLoaded);
+    }
+    wares.remove(index, count);
+    let coins = price * count;
+    // Never more than they have, going by the count above.
+    player.pay(coins);
+    *purse = purse.saturating_add(coins);
+    Ok(Deal { kind, count, coins })
 }
 
 /// News of a trader.

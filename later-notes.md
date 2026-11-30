@@ -65,7 +65,12 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
 ## Traders and money
 
 * Every new visit is a fresh trader, with new wares and a new purse. What was
-  sold to the last one is gone. Returning traders who remember are open.
+  sold to the last one is gone for good. Returning traders who remember are
+  open.
+* Buying back costs what a trader pays now (`price_paid()`), which is what was
+  got for it only while prices stay put. Should they come to vary, each sale
+  has to remember its own price.
+* A trader never puts what they bought up for sale among their own wares.
 * A trader appears and vanishes on the spot rather than walking in and out.
 * Nothing harms a trader: enemies ignore them, and falling rocks or water only
   send them off.

@@ -71,13 +71,15 @@ fn selling_moves_goods_one_way_and_money_the_other() {
     assert_eq!(player.coins(), IRON_SCRAP.value());
     assert_eq!(trader.coins(), 100 - IRON_SCRAP.value());
     assert_eq!(player.inventory().count(&IRON_SCRAP), 2);
-    assert_eq!(trader.stock().count(&IRON_SCRAP), 1);
+    assert_eq!(trader.sold().count(&IRON_SCRAP), 1);
 
     // More than there is means all of it.
     let deal = trader.player_sells(&map, &mut player, 0, u32::MAX).unwrap();
     assert_eq!(deal.count, 2);
     assert!(player.inventory().is_empty());
-    assert_eq!(trader.stock().count(&IRON_SCRAP), 3);
+    assert_eq!(trader.sold().count(&IRON_SCRAP), 3);
+    // None of it joins their own wares.
+    assert!(trader.stock().is_empty());
     assert_eq!(player.coins() + trader.coins(), 100);
 }
 
@@ -112,6 +114,7 @@ fn a_purse_goes_only_so_far() {
     assert_eq!(player.inventory().count(&IRON_SCRAP), 3);
 
     // The player's likewise.
+    trader.add_stock(&IRON_SCRAP, 3);
     let asked = price_asked(&IRON_SCRAP);
     assert_eq!(player.coins(), 2 * price);
     let deal = trader.player_buys(&map, &mut player, 0, u32::MAX).unwrap();
@@ -210,6 +213,96 @@ fn trading_takes_being_close_by() {
     player.move_to(start.offset(2, 0));
     assert!(trader.in_reach(&map, &player));
     assert!(trader.player_sells(&map, &mut player, 0, 1).is_ok());
+}
+
+#[test]
+fn what_was_sold_can_be_had_back_for_the_same_money() {
+    let (map, mut player, mut trader) = counter();
+    player.pick_up(&IRON_SCRAP, 4);
+    trader.set_coins(100);
+    trader.player_sells(&map, &mut player, 0, u32::MAX).unwrap();
+    let got = player.coins();
+
+    let deal = trader.player_buys_back(&map, &mut player, 0, 1).unwrap();
+    assert_eq!((deal.kind, deal.count, deal.coins), (&IRON_SCRAP, 1, price_paid(&IRON_SCRAP)));
+    assert_eq!(player.coins(), got - deal.coins);
+    assert_eq!(trader.sold().count(&IRON_SCRAP), 3);
+
+    // No more than was sold, and then there is nothing left to have back.
+    let deal = trader.player_buys_back(&map, &mut player, 0, u32::MAX).unwrap();
+    assert_eq!(deal.count, 3);
+    assert!(trader.sold().is_empty());
+    assert_eq!(trader.player_buys_back(&map, &mut player, 0, 1), Err(NoDeal::Nothing));
+    assert_eq!(player.inventory().count(&IRON_SCRAP), 4);
+    assert_eq!((player.coins(), trader.coins()), (0, 100));
+}
+
+#[test]
+fn what_was_sold_is_kept_apart_from_the_wares() {
+    let (map, mut player, mut trader) = counter();
+    trader.add_stock(&PLANK, 2);
+    trader.set_coins(100);
+    player.pick_up(&PLANK, 1);
+    trader.player_sells(&map, &mut player, 0, 1).unwrap();
+    assert_eq!(trader.stock().count(&PLANK), 2);
+    assert_eq!(trader.sold().count(&PLANK), 1);
+    assert_eq!(trader.grams(), 3 * PLANK.grams());
+
+    // Theirs cost double, even of the same thing; the player's own do not.
+    player.earn(100);
+    let theirs = trader.player_buys(&map, &mut player, 0, 1).unwrap();
+    let own = trader.player_buys_back(&map, &mut player, 0, 1).unwrap();
+    assert_eq!(theirs.coins, price_asked(&PLANK));
+    assert_eq!(own.coins, price_paid(&PLANK));
+    // Having it back does not touch the wares.
+    assert_eq!(trader.stock().count(&PLANK), 1);
+}
+
+#[test]
+fn having_it_back_takes_money_room_and_being_there() {
+    let (map, start) = open_stretch(4);
+    let mut player = Player::at(start);
+    let mut trader = Trader::at(start.offset(1, 0));
+    trader.set_coins(100);
+    player.pick_up(&CRACKED_CAULDRON, 1);
+    trader.player_sells(&map, &mut player, 0, 1).unwrap();
+    let price = price_paid(&CRACKED_CAULDRON);
+
+    assert!(player.pay(1));
+    assert_eq!(trader.player_buys_back(&map, &mut player, 0, 1), Err(NoDeal::PlayerShort));
+    player.earn(1);
+
+    player.pick_up(&IRON_SCRAP, u32::MAX);
+    assert_eq!(trader.player_buys_back(&map, &mut player, 0, 1), Err(NoDeal::PlayerLoaded));
+
+    player.move_to(start.offset(4, 0));
+    assert_eq!(trader.player_buys_back(&map, &mut player, 0, 1), Err(NoDeal::TooFar));
+    player.move_to(start);
+    player.hurt(u32::MAX);
+    assert_eq!(trader.player_buys_back(&map, &mut player, 0, 1), Err(NoDeal::Dead));
+    assert_eq!(player.coins(), price);
+    assert_eq!(trader.sold().count(&CRACKED_CAULDRON), 1);
+}
+
+#[test]
+fn only_the_one_sold_to_knows_of_it() {
+    let map = Map::generate(1, &MapParams::default());
+    let mut player = Player::spawn(&map);
+    let mut visits = Visits::new(1);
+    assert!(visits.summon(&map, &player, &[]));
+    player.pick_up(&SPOON, 3);
+    let trader = visits.trader_mut().unwrap();
+    trader.set_coins(100);
+    trader.player_sells(&map, &mut player, 0, 2).unwrap();
+
+    // Called over again, it is the same one.
+    assert!(visits.summon(&map, &player, &[]));
+    assert_eq!(visits.trader().unwrap().sold().count(&SPOON), 2);
+
+    // The next one along has no idea.
+    assert!(visits.dismiss());
+    assert!(visits.summon(&map, &player, &[]));
+    assert!(visits.trader().unwrap().sold().is_empty());
 }
 
 #[test]

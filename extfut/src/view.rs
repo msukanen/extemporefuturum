@@ -25,6 +25,7 @@ use crate::critter::{Flock, MAX_CRITTERS, Temper};
 use crate::cutaway::{self, Focus};
 use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::ground::{Ground, MAX_SCATTERED, Pickup};
+use crate::inventory::Stack;
 use crate::item::{ItemKind, Material as Stuff};
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
@@ -35,7 +36,7 @@ use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::trade::{News, TRADER_RADIUS, Visits};
-use crate::trade_window::{Order, Party, Pressed, TradeWindow, money};
+use crate::trade_window::{Order, Party, Pressed, Shelf, TradeWindow, money};
 
 /// Downward tilt of the camera, in degrees. The camera never rotates.
 const CAMERA_PITCH: f32 = 55.0;
@@ -897,24 +898,35 @@ impl MapView {
     #[func]
     pub fn trader_stock(&self) -> Array<GString> {
         let stacks = self.visits.trader().map_or(&[][..], |trader| trader.stock().stacks());
-        stacks
-            .iter()
-            .map(|stack| GString::from(&format!("{} {}", stack.count(), stack.kind().name())))
-            .collect()
+        listing(stacks)
+    }
+
+    /// Each stack the player has sold to the trader and can buy back, in order.
+    #[func]
+    pub fn trader_sold(&self) -> Array<GString> {
+        let stacks = self.visits.trader().map_or(&[][..], |trader| trader.sold().stacks());
+        listing(stacks)
     }
 
     /// Sells one item from the player's stack number `index` to the trader, or
     /// as much of the stack as can be.
     #[func]
     pub fn sell_item(&mut self, index: i64, all: bool) -> bool {
-        self.order_item(Party::Player, index, all)
+        self.order_item(Shelf::Pack, index, all)
     }
 
     /// Buys one item from the trader's stack number `index`, or as much of the
     /// stack as can be.
     #[func]
     pub fn buy_item(&mut self, index: i64, all: bool) -> bool {
-        self.order_item(Party::Trader, index, all)
+        self.order_item(Shelf::Stock, index, all)
+    }
+
+    /// Buys back one item from stack number `index` of what the player has sold
+    /// to the trader, or as much of the stack as can be.
+    #[func]
+    pub fn buy_back_item(&mut self, index: i64, all: bool) -> bool {
+        self.order_item(Shelf::Sold, index, all)
     }
 
     /// What the player has left; none once they are dead.
@@ -1688,12 +1700,12 @@ impl MapView {
             return false;
         };
         let Order { from, index, count } = order;
-        let outcome = match from {
-            Party::Player => trader.player_sells(map, player, index, count),
-            Party::Trader => trader.player_buys(map, player, index, count),
+        let (verb, outcome) = match from {
+            Shelf::Pack => ("sell", trader.player_sells(map, player, index, count)),
+            Shelf::Stock => ("buy", trader.player_buys(map, player, index, count)),
+            Shelf::Sold => ("buy back", trader.player_buys_back(map, player, index, count)),
         };
         if let Ok(deal) = outcome {
-            let verb = if from == Party::Player { "sell" } else { "buy" };
             let name = deal.kind.name();
             godot_print!("You {verb} {} {name} for {}.", deal.count, money(deal.coins));
         }
@@ -1704,7 +1716,7 @@ impl MapView {
         outcome.is_ok()
     }
 
-    fn order_item(&mut self, from: Party, index: i64, all: bool) -> bool {
+    fn order_item(&mut self, from: Shelf, index: i64, all: bool) -> bool {
         let Ok(index) = usize::try_from(index) else {
             return false;
         };
@@ -2445,6 +2457,14 @@ fn bearing(dx: f32, dy: f32) -> &'static str {
     ];
     let turns = (-dy).atan2(dx) / std::f32::consts::TAU;
     WAYS[(turns * 8.0).round().rem_euclid(8.0) as usize]
+}
+
+/// Stacks in words, such as "3 spoon".
+fn listing(stacks: &[Stack]) -> Array<GString> {
+    stacks
+        .iter()
+        .map(|stack| GString::from(&format!("{} {}", stack.count(), stack.kind().name())))
+        .collect()
 }
 
 /// A weight in grams, as kilograms.
