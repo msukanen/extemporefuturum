@@ -49,6 +49,8 @@ pub struct Player {
     strength: u32,
     inventory: Inventory,
     experience: Experience,
+    /// Money, which weighs nothing.
+    coins: u32,
 }
 
 impl Player {
@@ -60,6 +62,7 @@ impl Player {
             strength: PLAYER_STRENGTH,
             inventory: Inventory::new(),
             experience: Experience::new(),
+            coins: 0,
         }
     }
 
@@ -113,6 +116,21 @@ impl Player {
         let levels = self.experience.gain(points);
         self.fighter.toughen(levels * HIT_POINTS_PER_LEVEL, levels * ATTACK_PER_LEVEL);
         levels
+    }
+
+    /// The money they have.
+    pub const fn coins(&self) -> u32 {
+        self.coins
+    }
+
+    pub fn earn(&mut self, coins: u32) {
+        self.coins = self.coins.saturating_add(coins);
+    }
+
+    /// Parts with `coins`, if they have that many. False if not.
+    pub fn pay(&mut self, coins: u32) -> bool {
+        let left = self.coins.checked_sub(coins);
+        left.inspect(|&left| self.coins = left).is_some()
     }
 
     /// What they are carrying.

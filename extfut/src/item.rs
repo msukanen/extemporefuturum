@@ -129,6 +129,12 @@ pub const RAW_MEAT: ItemKind =
         .stacking()
         .nourishing(15);
 
+/// Food that keeps, which traders may have along.
+pub const DRIED_MEAT: ItemKind =
+    ItemKind::new("dried meat", 4, &[MaterialAmount::new(Material::Meat, 100)])
+        .stacking()
+        .nourishing(25);
+
 pub const IRON_SCRAP: ItemKind =
     ItemKind::new("iron scrap", 3, &[MaterialAmount::new(Material::Iron, 500)]).stacking();
 

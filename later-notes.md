@@ -62,6 +62,25 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
 * A new seed or starting over begins at level 1 again. Nothing is saved.
 * Dying costs nothing beyond that.
 
+## Traders and money
+
+* Every new visit is a fresh trader, with new wares and a new purse. What was
+  sold to the last one is gone. Returning traders who remember are open.
+* A trader appears and vanishes on the spot rather than walking in and out.
+* Nothing harms a trader: enemies ignore them, and falling rocks or water only
+  send them off.
+* The world carries on while trading. Whether to pause it, or to have a blow
+  close the window, is open.
+* Prices are flat: a trader pays an item's value and asks `MARKUP` times that.
+  Haggling skill, kinds of traders, and prices that go by supply are open.
+* Worthless things are refused.
+* Money only changes hands with traders. Finding it, or losing it, is open.
+  It weighs nothing.
+* One trader at most is about at a time. What they have to sell is picked from a
+  fixed list (`OFFERS`).
+* Knowing where the trader is (a distance and direction, for now) may be more
+  than the game should give away.
+
 ## How much a flood warning reveals
 
 A pending river currently marks its **whole course**, even through solid rock

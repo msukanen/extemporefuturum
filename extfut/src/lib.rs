@@ -15,6 +15,8 @@ pub mod map;
 pub mod player;
 pub mod rng;
 pub mod strength;
+pub mod trade;
+mod trade_window;
 mod view;
 
 struct ExtemporeFuturum;

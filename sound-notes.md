@@ -91,6 +91,19 @@ yet.
 | Death squeak | It is killed | `Blow::fatal` with `Target::Critter` | built |
 | Soft plop | Meat drops where it fell | `Flock::take_remains()` | built |
 
+## Traders
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Jingling pack and a call of wares | One arrives, louder when close | `News::Arrived` from `Visits::update()` | built |
+| Wandering whistle or hum | While one is about, to find them by ear | `Visits::trader()` position | suggested |
+| "Best be off soon" | About to leave | `News::LeavingSoon` | built |
+| Pack hoisted, footsteps fading | One leaves | `News::Left` | built |
+| Greeting | The trade window opens | `MapView::open_trade()` | built |
+| Clink of coins | A deal is made | a `Deal` | built |
+| Grumble or headshake | A deal is refused | a `NoDeal` | built |
+| Tick of the hold filling up | The mouse is held on an item | `TradeWindow::tick()` | suggested |
+
 ## Large props
 
 | Sound | When | Hook | Status |

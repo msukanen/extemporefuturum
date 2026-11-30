@@ -10,8 +10,8 @@ use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
-    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, Label, Label3D, Material, Mesh,
-    MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
+    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, InputEventMouseMotion, Label,
+    Label3D, Material, Mesh, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
     ShaderMaterial,
     SphereMesh, StandardMaterial3D, StyleBoxFlat, TorusMesh, WorldEnvironment,
 };
@@ -34,6 +34,8 @@ use crate::map::{
 use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
+use crate::trade::{News, TRADER_RADIUS, Visits};
+use crate::trade_window::{Order, Party, Pressed, TradeWindow, money};
 
 /// Downward tilt of the camera, in degrees. The camera never rotates.
 const CAMERA_PITCH: f32 = 55.0;
@@ -103,6 +105,10 @@ const ENEMY_STREAM: u64 = 0x454e_454d_5900_0001;
 const CRITTER_STREAM: u64 = 0x4352_4954_5445_0001;
 /// Likewise for loose items.
 const LOOT_STREAM: u64 = 0x4c4f_4f54_0000_0001;
+/// Likewise for the visits of traders.
+const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
+/// A click this near a trader's middle, in tiles, is a click on them.
+const CLICK_ON: f32 = 0.8;
 const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
 /// Props the preview asks for to begin with.
 const PREVIEW_PROPS: u32 = 16;
@@ -205,6 +211,12 @@ pub struct MapView {
     inventory_open: bool,
     /// The stack picked out in the inventory.
     selected: usize,
+    /// The trader who now and then comes by.
+    visits: Visits,
+    trader_figure: Option<Gd<Node3D>>,
+    trade_window: Option<TradeWindow>,
+    /// Word of a trader being about, shown at all times while one is.
+    notice: Option<Gd<Label>>,
     /// A ring on the floor marking how far the player's blows land.
     reach_ring: Option<Gd<MeshInstance3D>>,
     /// Whether the player is trying to strike.
@@ -273,6 +285,10 @@ impl INode3D for MapView {
             inventory_panel: None,
             inventory_open: false,
             selected: 0,
+            visits: Visits::new(0),
+            trader_figure: None,
+            trade_window: None,
+            notice: None,
             reach_ring: None,
             attacking: false,
             floaters: Vec::new(),
@@ -304,6 +320,8 @@ impl INode3D for MapView {
         self.add_camera();
         self.add_label();
         self.add_inventory_panel();
+        self.add_trader_figure();
+        self.add_trade_window();
         self.add_avatar();
         self.add_reach_ring();
         self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(figure_paint));
@@ -326,8 +344,9 @@ impl INode3D for MapView {
         let heading = (x, z);
         let x = axis(input.is_key_pressed(Key::LEFT), input.is_key_pressed(Key::RIGHT));
         let z = axis(input.is_key_pressed(Key::UP), input.is_key_pressed(Key::DOWN));
-        // Up and down pick from the inventory while it is open.
-        let z = if self.choosing() { 0.0 } else { z };
+        // The arrows have other work while the inventory or trading is open.
+        let x = if self.trading() { 0.0 } else { x };
+        let z = if self.choosing() || self.trading() { 0.0 } else { z };
         if x != 0.0 || z != 0.0 {
             // Panning lets go of the player.
             self.following = false;
@@ -341,7 +360,8 @@ impl INode3D for MapView {
         let mut climbed = None;
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             let delta = delta as f32;
-            self.horde.update_with(map, player, &mut self.flock, heading, delta);
+            let trader = self.visits.trader();
+            self.horde.update_around(map, player, &mut self.flock, trader, heading, delta);
             let level = player.level();
             blows = self.horde.fight_with(map, player, &mut self.flock, self.attacking, delta);
             climbed = Some(player.level()).filter(|&now| now > level);
@@ -358,14 +378,54 @@ impl INode3D for MapView {
             self.sync_items();
         }
         self.show_pickups(&pickups);
+        self.pass_visits(delta as f32);
+        self.pass_trading(delta as f32);
         self.place_figures();
         self.place_camera();
+    }
+
+    /// The mouse over the trade window, which gets it before anything else.
+    fn input(&mut self, event: Gd<InputEvent>) {
+        let Some(window) = self.trade_window.as_mut().filter(|window| window.is_open()) else {
+            return;
+        };
+        let button = match event.try_cast::<InputEventMouseButton>() {
+            Ok(button) => button,
+            Err(other) => {
+                if let Ok(motion) = other.try_cast::<InputEventMouseMotion>() {
+                    window.motion(motion.get_position());
+                }
+                return;
+            }
+        };
+        let at = button.get_position();
+        let pressed = button.is_pressed();
+        if button.get_button_index() == MouseButton::LEFT && !pressed {
+            window.release();
+            return;
+        }
+        if !window.covers(at) {
+            return;
+        }
+        match button.get_button_index() {
+            MouseButton::LEFT => window.press(at, button.is_shift_pressed()),
+            MouseButton::WHEEL_UP if pressed => window.wheel(at, false),
+            MouseButton::WHEEL_DOWN if pressed => window.wheel(at, true),
+            _ => {}
+        }
+        if let Some(mut viewport) = self.base().get_viewport() {
+            viewport.set_input_as_handled();
+        }
+        self.place_figures();
     }
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
         let event = match event.try_cast::<InputEventKey>() {
             Ok(key) => {
                 if key.is_pressed() && !key.is_echo() {
+                    if self.trade_key(key.get_keycode(), key.is_shift_pressed()) {
+                        return;
+                    }
                     if self.choosing()
                         && self.inventory_key(key.get_keycode(), key.is_shift_pressed())
                     {
@@ -373,6 +433,12 @@ impl INode3D for MapView {
                     }
                     match key.get_keycode() {
                         Key::I => self.toggle_inventory(),
+                        Key::O => {
+                            self.toggle_trade();
+                        }
+                        Key::L => {
+                            self.summon_trader();
+                        }
                         Key::KEY_9 => self.set_loose_items(i64::from(self.item_count) - 10),
                         Key::KEY_0 => self.set_loose_items(i64::from(self.item_count) + 10),
                         Key::SPACE => self.show_seed(self.seed.wrapping_add(1)),
@@ -425,7 +491,14 @@ impl INode3D for MapView {
             && button.is_pressed()
         {
             match button.get_button_index() {
-                MouseButton::LEFT => self.dig_under(button.get_position()),
+                MouseButton::LEFT => {
+                    let at = button.get_position();
+                    if self.trader_under(at) {
+                        self.open_trade();
+                    } else {
+                        self.dig_under(at);
+                    }
+                }
                 MouseButton::WHEEL_UP => self.scale_zoom(1.0 / 1.15),
                 MouseButton::WHEEL_DOWN => self.scale_zoom(1.15),
                 _ => {}
@@ -708,6 +781,9 @@ impl MapView {
     #[func]
     pub fn toggle_inventory(&mut self) {
         self.inventory_open = !self.inventory_open;
+        if self.inventory_open {
+            self.close_trade();
+        }
         self.place_figures();
     }
 
@@ -751,6 +827,96 @@ impl MapView {
         dropped
     }
 
+    /// Brings a trader over to the player, whether one is already about or not.
+    /// False if there is nowhere for one to stand.
+    #[func]
+    pub fn summon_trader(&mut self) -> bool {
+        let (Some(map), Some(player)) = (self.map.as_ref(), self.player.as_ref()) else {
+            return false;
+        };
+        let enemies: Vec<_> = self.horde.enemies().iter().map(|e| e.position()).collect();
+        let came = self.visits.summon(map, player, &enemies);
+        self.place_figures();
+        came
+    }
+
+    /// Sends the visiting trader away. False if there was none.
+    #[func]
+    pub fn dismiss_trader(&mut self) -> bool {
+        let gone = self.visits.dismiss();
+        self.close_trade();
+        self.place_figures();
+        gone
+    }
+
+    #[func]
+    pub fn trader_here(&self) -> bool {
+        self.visits.trader().is_some()
+    }
+
+    /// Where the trader is, in tiles; the origin if there is none.
+    #[func]
+    pub fn trader_position(&self) -> Vector2 {
+        self.visits.trader().map_or(Vector2::ZERO, |trader| {
+            let (x, y) = trader.position();
+            Vector2::new(x, y)
+        })
+    }
+
+    /// Opens the trade window if there is a trader within reach, or closes it.
+    /// Returns whether it is open now.
+    #[func]
+    pub fn toggle_trade(&mut self) -> bool {
+        if self.trading() {
+            self.close_trade();
+            self.place_figures();
+        } else {
+            self.open_trade();
+        }
+        self.trading()
+    }
+
+    #[func]
+    pub fn trade_open(&self) -> bool {
+        self.trading()
+    }
+
+    /// The player's money.
+    #[func]
+    pub fn coins(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| i64::from(player.coins()))
+    }
+
+    /// The trader's money; none if there is no trader.
+    #[func]
+    pub fn trader_coins(&self) -> i64 {
+        self.visits.trader().map_or(0, |trader| i64::from(trader.coins()))
+    }
+
+    /// Each stack the trader has for sale, in order.
+    #[func]
+    pub fn trader_stock(&self) -> Array<GString> {
+        let stacks = self.visits.trader().map_or(&[][..], |trader| trader.stock().stacks());
+        stacks
+            .iter()
+            .map(|stack| GString::from(&format!("{} {}", stack.count(), stack.kind().name())))
+            .collect()
+    }
+
+    /// Sells one item from the player's stack number `index` to the trader, or
+    /// as much of the stack as can be.
+    #[func]
+    pub fn sell_item(&mut self, index: i64, all: bool) -> bool {
+        self.order_item(Party::Player, index, all)
+    }
+
+    /// Buys one item from the trader's stack number `index`, or as much of the
+    /// stack as can be.
+    #[func]
+    pub fn buy_item(&mut self, index: i64, all: bool) -> bool {
+        self.order_item(Party::Trader, index, all)
+    }
+
     /// What the player has left; none once they are dead.
     #[func]
     pub fn player_hit_points(&self) -> i64 {
@@ -775,9 +941,9 @@ impl MapView {
         self.horde.enemies().iter().map(|enemy| i64::from(enemy.hit_points())).collect()
     }
 
-    /// Starts the player over at the way in, unhurt and empty-handed, with the
-    /// enemies, critters and loose items put back afresh. The map stays as it
-    /// is.
+    /// Starts the player over at the way in, unhurt, empty-handed and penniless,
+    /// with the enemies, critters and loose items put back afresh and no trader
+    /// about. The map stays as it is.
     #[func]
     pub fn respawn(&mut self) {
         let Some(map) = self.map.as_ref() else {
@@ -790,6 +956,8 @@ impl MapView {
         self.spawn_enemies();
         self.spawn_critters();
         self.scatter_items();
+        self.expect_visits();
+        self.place_figures();
         self.place_camera();
         self.draw(); // for the help text
     }
@@ -1160,6 +1328,7 @@ impl MapView {
         self.spawn_enemies();
         self.spawn_critters();
         self.scatter_items();
+        self.expect_visits();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -1249,6 +1418,7 @@ impl MapView {
                  Right mouse (hold): strike the nearest enemy or critter in range\n\
                  Enter: start over   Walk onto things to pick them up\n\
                  I: inventory   9 / 0: piles of loose items {}\n\
+                 O (or click them): trade with a trader   L: call one over\n\
                  attack {}, {} blows a second, range {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
@@ -1329,11 +1499,14 @@ impl MapView {
         self.place_figures(); // the strengths go with the help
     }
 
-    /// Closes one open window, if there is one: the inventory before the help,
-    /// which lies beneath it. Never opens anything. Dialogs that call for an
+    /// Closes one open window, if there is one: trading or the inventory before
+    /// the help, which lies beneath them. Never opens anything. Dialogs that call for an
     /// answer are not windows in this sense.
     fn close_window(&mut self) {
-        if self.inventory_open {
+        if self.trading() {
+            self.close_trade();
+            self.place_figures();
+        } else if self.inventory_open {
             self.toggle_inventory();
         } else if self.label.as_ref().is_some_and(|label| label.is_visible()) {
             self.toggle_help();
@@ -1391,6 +1564,167 @@ impl MapView {
         self.item_figures = figures;
     }
 
+    /// Has traders start their visits afresh.
+    fn expect_visits(&mut self) {
+        self.close_trade();
+        self.visits = Visits::new(mix(self.seed as u64 ^ TRADER_STREAM));
+    }
+
+    /// Lets the trader come and go, and tells of it.
+    fn pass_visits(&mut self, seconds: f32) {
+        let trading = self.trading();
+        let (Some(map), Some(player)) = (self.map.as_ref(), self.player.as_ref()) else {
+            return;
+        };
+        let enemies: Vec<_> = self.horde.enemies().iter().map(|e| e.position()).collect();
+        let news = self.visits.update(map, player, &enemies, trading, seconds);
+        let Some(news) = news else {
+            return;
+        };
+        let color = Color::from_rgb(0.8, 0.65, 1.0);
+        let at = self.visits.trader().map(|trader| trader.position());
+        match news {
+            News::Arrived => godot_print!("A trader has arrived."),
+            News::LeavingSoon => godot_print!("The trader is about to move on."),
+            News::Left => godot_print!("The trader moves on."),
+        }
+        if let Some(at) = at {
+            let words = if news == News::Arrived { "wares!" } else { "off soon" };
+            self.float(at, words, color, 72);
+        }
+    }
+
+    /// Shuts the trade window once there is no trading to be done, and carries
+    /// out what a held mouse asks for.
+    fn pass_trading(&mut self, seconds: f32) {
+        if !self.trading() {
+            return;
+        }
+        if !self.may_trade() {
+            self.close_trade();
+            return;
+        }
+        let held = Input::singleton().is_mouse_button_pressed(MouseButton::LEFT);
+        let order = self.trade_window.as_mut().and_then(|window| {
+            if !held {
+                window.release();
+            }
+            window.tick(seconds)
+        });
+        if let Some(order) = order {
+            self.carry_out(order);
+        }
+    }
+
+    /// Whether the trade window is open.
+    fn trading(&self) -> bool {
+        self.trade_window.as_ref().is_some_and(TradeWindow::is_open)
+    }
+
+    /// Whether there is a trader at hand for a living player.
+    fn may_trade(&self) -> bool {
+        let (Some(map), Some(player), Some(trader)) =
+            (self.map.as_ref(), self.player.as_ref(), self.visits.trader())
+        else {
+            return false;
+        };
+        player.is_alive() && trader.in_reach(map, player)
+    }
+
+    /// Opens the trade window, or says why not.
+    fn open_trade(&mut self) {
+        let Some((at, empty_handed)) = self
+            .player
+            .as_ref()
+            .filter(|player| player.is_alive())
+            .map(|player| (player.position(), player.inventory().is_empty()))
+        else {
+            return;
+        };
+        if !self.may_trade() {
+            let why = if self.visits.trader().is_some() {
+                "too far to trade"
+            } else {
+                "no trader here"
+            };
+            self.float(at, why, Color::from_rgb(0.85, 0.85, 0.85), 64);
+            return;
+        }
+        self.inventory_open = false;
+        if let Some(window) = self.trade_window.as_mut() {
+            // On the side there is most likely something to do with.
+            window.open(if empty_handed { Party::Trader } else { Party::Player });
+        }
+        self.place_figures();
+    }
+
+    fn close_trade(&mut self) {
+        if let Some(window) = self.trade_window.as_mut() {
+            window.close();
+        }
+    }
+
+    /// Acts on a key meant for the trade window. False if it was not, as when
+    /// the window is closed.
+    fn trade_key(&mut self, key: Key, shift: bool) -> bool {
+        let Some(window) = self.trade_window.as_mut().filter(|window| window.is_open()) else {
+            return false;
+        };
+        match window.key(key, shift) {
+            Pressed::Ignored => return false,
+            Pressed::Taken => self.place_figures(),
+            Pressed::Order(order) => {
+                self.carry_out(order);
+            }
+        }
+        true
+    }
+
+    /// Has items change hands. True if any did.
+    fn carry_out(&mut self, order: Order) -> bool {
+        let (Some(map), Some(player), Some(trader)) =
+            (self.map.as_ref(), self.player.as_mut(), self.visits.trader_mut())
+        else {
+            return false;
+        };
+        let Order { from, index, count } = order;
+        let outcome = match from {
+            Party::Player => trader.player_sells(map, player, index, count),
+            Party::Trader => trader.player_buys(map, player, index, count),
+        };
+        if let Ok(deal) = outcome {
+            let verb = if from == Party::Player { "sell" } else { "buy" };
+            let name = deal.kind.name();
+            godot_print!("You {verb} {} {name} for {}.", deal.count, money(deal.coins));
+        }
+        if let Some(window) = self.trade_window.as_mut() {
+            window.report(from, outcome);
+        }
+        self.place_figures();
+        outcome.is_ok()
+    }
+
+    fn order_item(&mut self, from: Party, index: i64, all: bool) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let count = if all { u32::MAX } else { 1 };
+        self.carry_out(Order { from, index, count })
+    }
+
+    /// Whether a point on the screen is on the trader's figure.
+    fn trader_under(&self, screen: Vector2) -> bool {
+        let (Some(camera), Some(trader)) = (self.camera.as_ref(), self.visits.trader()) else {
+            return false;
+        };
+        let from = camera.project_ray_origin(screen);
+        let towards = camera.project_ray_normal(screen);
+        // Where the line of sight passes the middle of the figure.
+        let point = from + towards * ((PLAYER_HEIGHT / 2.0 - from.y) / towards.y);
+        let (x, y) = trader.position();
+        (point.x - x).hypot(point.z - y) <= CLICK_ON
+    }
+
     /// Whether the keys for picking from the inventory are in force.
     fn choosing(&self) -> bool {
         self.inventory_open && self.player.as_ref().is_some_and(Player::is_alive)
@@ -1423,7 +1757,7 @@ impl MapView {
         self.selected = self.selected.min(stacks.len().saturating_sub(1));
         let mut lines = vec![
             "Inventory   (I / Esc: close)".to_string(),
-            format!("Carrying {}", load(player)),
+            format!("Carrying {}   {}", load(player), money(player.coins())),
             String::new(),
         ];
         if stacks.is_empty() {
@@ -1563,10 +1897,37 @@ impl MapView {
                 "You are dead. Press Enter to start over.".to_string()
             };
             status.set_text(&format!(
-                "{}     {text}     Carrying {}",
+                "{}     {text}     Carrying {}     {}",
                 standing(player),
-                load(player)
+                load(player),
+                money(player.coins())
             ));
+        }
+        // The window says it all while open, and lies where the notice would.
+        let trading = self.trading();
+        let trader = self.visits.trader();
+        if let Some(figure) = self.trader_figure.as_mut() {
+            figure.set_visible(trader.is_some());
+            if let Some(trader) = trader {
+                let (tx, ty) = trader.position();
+                figure.set_position(Vector3::new(tx, 0.0, ty));
+            }
+        }
+        if let Some(notice) = self.notice.as_mut() {
+            notice.set_visible(trader.is_some() && !trading);
+            if let (Some(trader), Some(left)) = (trader, self.visits.leaves_in()) {
+                let (tx, ty) = trader.position();
+                let whereabouts = if trader.in_reach(map, player) {
+                    "at hand   O: trade".to_string()
+                } else {
+                    let away = (tx - x).hypot(ty - y).round();
+                    format!("{away} tiles {}", bearing(tx - x, ty - y))
+                };
+                let stays = left.ceil();
+                notice.set_text(&format!(
+                    "A trader is visiting: {whereabouts}   (stays {stays} s more)"
+                ));
+            }
         }
 
         let tagged = self.label.as_ref().is_some_and(|label| label.is_visible());
@@ -1613,6 +1974,15 @@ impl MapView {
                 // The room around one grows as it comes near, not all at once.
                 let radius = ENEMY_REVEAL * (ENEMY_NEAR - away).min(1.0);
                 near.push((away, Focus { position: Vector3::new(ex, 0.0, ey), radius }));
+            }
+        }
+        // A trader is kept in sight like an enemy.
+        if let Some(trader) = self.visits.trader() {
+            let (tx, ty) = trader.position();
+            let away = (tx - x).hypot(ty - y);
+            if away < ENEMY_NEAR {
+                let radius = ENEMY_REVEAL * (ENEMY_NEAR - away).min(1.0);
+                near.push((away, Focus { position: Vector3::new(tx, 0.0, ty), radius }));
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1682,6 +2052,12 @@ impl MapView {
             cutaway::reveal(material, &foci);
         }
         self.list_inventory();
+        if let (Some(window), Some(trader), Some(player)) =
+            (self.trade_window.as_mut(), self.visits.trader(), self.player.as_ref())
+            && window.is_open()
+        {
+            window.show(trader, player);
+        }
     }
 
     fn place_camera(&mut self) {
@@ -1892,6 +2268,54 @@ impl MapView {
         self.inventory_panel = Some(panel);
     }
 
+    fn add_trade_window(&mut self) {
+        let window = TradeWindow::new();
+        self.base_mut().add_child(window.layer());
+        self.trade_window = Some(window);
+    }
+
+    /// A robed figure with a hat and a pack, unlike anything that fights.
+    fn add_trader_figure(&mut self) {
+        let mut root = Node3D::new_alloc();
+        let mut add = |mesh: Gd<PrimitiveMesh>, color: (f32, f32, f32), position: Vector3| {
+            let mut part = MeshInstance3D::new_alloc();
+            part.set_mesh(&mesh);
+            part.set_material_override(&figure_paint(color).upcast::<Material>());
+            part.set_position(position);
+            root.add_child(&part);
+        };
+        let cone = |bottom: f32, top: f32, height: f32| -> Gd<PrimitiveMesh> {
+            let mut mesh = CylinderMesh::new_gd();
+            mesh.set_bottom_radius(bottom);
+            mesh.set_top_radius(top);
+            mesh.set_height(height);
+            mesh.upcast()
+        };
+        let robe = (0.46, 0.22, 0.72);
+        add(cone(TRADER_RADIUS, 0.2, 0.85), robe, Vector3::new(0.0, 0.43, 0.0));
+        let mut head = SphereMesh::new_gd();
+        head.set_radius(0.17);
+        head.set_height(0.34);
+        add(head.upcast(), (0.9, 0.7, 0.52), Vector3::new(0.0, 1.0, 0.0));
+        add(cone(0.38, 0.04, 0.24), (0.2, 0.62, 0.58), Vector3::new(0.0, 1.22, 0.0));
+        let mut pack = BoxMesh::new_gd();
+        pack.set_size(Vector3::new(0.32, 0.5, 0.34));
+        add(pack.upcast(), (0.62, 0.45, 0.2), Vector3::new(0.34, 0.5, -0.08));
+        let mut name = Label3D::new_alloc();
+        name.set_billboard_mode(BillboardMode::ENABLED);
+        name.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
+        name.set_font_size(56);
+        name.set_outline_size(16);
+        name.set_pixel_size(0.008);
+        name.set_text("Trader");
+        name.set_modulate(Color::from_rgb(0.85, 0.72, 1.0));
+        name.set_position(Vector3::new(0.0, 1.7, 0.0));
+        root.add_child(&name);
+        root.set_visible(false);
+        self.base_mut().add_child(&root);
+        self.trader_figure = Some(root);
+    }
+
     fn add_lighting(&mut self) {
         let mut sun = DirectionalLight3D::new_alloc();
         sun.set_rotation_degrees(Vector3::new(-60.0, -35.0, 0.0));
@@ -1923,6 +2347,19 @@ impl MapView {
         status.set_v_grow_direction(GrowDirection::BEGIN);
         status.set_offset(Side::LEFT, 12.0);
         status.set_offset(Side::BOTTOM, -10.0);
+        // Just above that.
+        let mut notice = Label::new_alloc();
+        notice.add_theme_font_size_override("font_size", 20);
+        notice.add_theme_constant_override("outline_size", 6);
+        notice.add_theme_color_override("font_outline_color", Color::BLACK);
+        notice.add_theme_color_override("font_color", Color::from_rgb(0.85, 0.72, 1.0));
+        notice.set_visible(false);
+        layer.add_child(&notice);
+        notice.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
+        notice.set_v_grow_direction(GrowDirection::BEGIN);
+        notice.set_offset(Side::LEFT, 12.0);
+        notice.set_offset(Side::BOTTOM, -46.0);
+        self.notice = Some(notice);
         self.base_mut().add_child(&layer);
         self.label = Some(label);
         self.status = Some(status);
@@ -1994,8 +2431,24 @@ impl CritterFigure {
     }
 }
 
+/// The compass direction of an offset in tiles, north being up the screen.
+fn bearing(dx: f32, dy: f32) -> &'static str {
+    const WAYS: [&str; 8] = [
+        "east",
+        "north-east",
+        "north",
+        "north-west",
+        "west",
+        "south-west",
+        "south",
+        "south-east",
+    ];
+    let turns = (-dy).atan2(dx) / std::f32::consts::TAU;
+    WAYS[(turns * 8.0).round().rem_euclid(8.0) as usize]
+}
+
 /// A weight in grams, as kilograms.
-fn kilograms(grams: u32) -> String {
+pub(crate) fn kilograms(grams: u32) -> String {
     format!("{:.2} kg", f64::from(grams) / 1000.0)
 }
 
@@ -2010,7 +2463,7 @@ fn standing(player: &Player) -> String {
 }
 
 /// What the player carries against what they can.
-fn load(player: &Player) -> String {
+pub(crate) fn load(player: &Player) -> String {
     format!(
         "{} of {}",
         kilograms(player.inventory().grams()),

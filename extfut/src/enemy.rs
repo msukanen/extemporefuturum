@@ -17,6 +17,7 @@ use crate::map::{Map, Tile, TilePos};
 use crate::player::Player;
 use crate::rng::{Rng, mix};
 use crate::strength::{self, give_way};
+use crate::trade::Trader;
 
 /// Radius of an enemy's body.
 pub const ENEMY_RADIUS: f32 = BODY_RADIUS;
@@ -351,15 +352,29 @@ impl Horde {
         self.update_with(map, player, &mut Flock::default(), heading, seconds);
     }
 
-    /// Lets `seconds` pass, with the player walking towards `heading` (see
-    /// [Player::walk]) and every enemy and critter acting. Move the player this
-    /// way rather than on their own, or the others are no obstacle to them. A
-    /// dead player stays where they fell, and nobody takes any further notice.
+    /// [Horde::update_around] with no trader about.
     pub fn update_with(
         &mut self,
         map: &Map,
         player: &mut Player,
         flock: &mut Flock,
+        heading: (f32, f32),
+        seconds: f32,
+    ) {
+        self.update_around(map, player, flock, None, heading, seconds);
+    }
+
+    /// Lets `seconds` pass, with the player walking towards `heading` (see
+    /// [Player::walk]) and every enemy and critter acting. Move the player this
+    /// way rather than on their own, or the others are no obstacle to them. A
+    /// dead player stays where they fell, and nobody takes any further notice.
+    /// A `trader` stands their ground, and everybody else goes around them.
+    pub fn update_around(
+        &mut self,
+        map: &Map,
+        player: &mut Player,
+        flock: &mut Flock,
+        trader: Option<&Trader>,
         heading: (f32, f32),
         seconds: f32,
     ) {
@@ -391,6 +406,9 @@ impl Horde {
                     flock.give_way_to(map, &mut enemy.body, enemy.strength, player);
                 }
                 flock.make_way(map, player);
+                if let Some(trader) = trader {
+                    self.keep_off(map, player, flock, trader.body);
+                }
             }
             self.hold_fast(player, player_was, &were);
             left -= slice;
@@ -521,6 +539,17 @@ impl Horde {
                 let share = give_way(strength, enemy.strength);
                 ease_apart(map, &mut player.body, &mut enemy.body, share, true);
             }
+        }
+    }
+
+    /// Moves whoever overlaps `unmoved` out of it.
+    fn keep_off(&mut self, map: &Map, player: &mut Player, flock: &mut Flock, mut unmoved: Body) {
+        for enemy in &mut self.enemies {
+            ease_apart(map, &mut enemy.body, &mut unmoved, 1.0, false);
+        }
+        flock.keep_off(map, unmoved);
+        if player.is_alive() {
+            ease_apart(map, &mut player.body, &mut unmoved, 1.0, false);
         }
     }
 

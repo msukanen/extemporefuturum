@@ -381,6 +381,13 @@ impl Flock {
         }
     }
 
+    /// Moves whichever critters overlap `unmoved` out of it.
+    pub(crate) fn keep_off(&mut self, map: &Map, mut unmoved: Body) {
+        for critter in &mut self.critters {
+            ease_apart(map, &mut critter.body, &mut unmoved, 1.0, false);
+        }
+    }
+
     /// Eases critters apart from somebody else of the given strength, who is
     /// not held up by one with nowhere to go. One caught between them and the
     /// player slips out sideways.
