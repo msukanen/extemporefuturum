@@ -86,6 +86,36 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
 * Knowing where the trader is (a distance and direction, for now) may be more
   than the game should give away.
 
+## Equipment and digging
+
+* Equipment never wears out or breaks, and has no quality: all of a kind are
+  alike. Nothing is cursed, enchanted or too heavy to wield.
+* Weapons add to attack, scale attack speed and add to reach (`Fitting::Weapon`);
+  there are no damage kinds, so armor cannot be better against some blows than
+  others. Strength settles nothing about wielding.
+* Armor takes a flat percent off every blow, at least 1 hit point is always
+  lost, and all of it together stops at `MOST_PROTECTION`. A piece in a place
+  replaces what was there. There are only head, body and feet; hands, legs, a
+  shield and rings are open.
+* Equipment weighs as it does in the pack and counts towards the load. Putting
+  on and taking off cost no time, even in a fight.
+* There is no second weapon, and no way to tell what is better besides the
+  numbers in the lists. Being able to compare with what is worn is open.
+* Equipped things cannot be sold or dropped until taken off; the dead keep
+  theirs. Nobody but the player has equipment: enemies carry nothing and
+  leave nothing.
+* What is wielded and worn is not shown on the figure.
+* Digging goes by the tool: bare hands do 1 effort every 0.8 seconds, the
+  tools more of it and faster. Strength and skill do not come into it.
+* Holding the mouse button keeps digging at whatever rubble is under the
+  pointer. Rubble out of reach is only mentioned on the click, not while held.
+* A pickaxe is no better against rock than a shovel is against rubble: no
+  other tool has a use yet. Digging for buried treasure, and a tool's wear, are
+  open.
+* Gear lies about as loose loot (`LOOT`) and turns up among a trader's wares
+  (`OFFERS`) with no thought for what the player lacks; none is made for
+  placed finds yet.
+
 ## How much a flood warning reveals
 
 A pending river currently marks its **whole course**, even through solid rock

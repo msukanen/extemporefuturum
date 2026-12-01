@@ -104,7 +104,7 @@ impl Critter {
         }
     }
 
-    pub const fn stats(&self) -> Stats {
+    pub fn stats(&self) -> Stats {
         self.fighter.stats()
     }
 

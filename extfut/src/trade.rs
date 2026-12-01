@@ -10,8 +10,9 @@ use crate::body::{BODY_RADIUS, Body};
 use crate::combat::clear_between;
 use crate::inventory::Inventory;
 use crate::item::{
-    BRASS_BUTTON, CRACKED_CAULDRON, DRIED_MEAT, IRON_SCRAP, ItemKind, LEATHER_STRAP, PLANK,
-    RAW_MEAT, SPOON,
+    BRASS_BUTTON, CRACKED_CAULDRON, DRIED_MEAT, IRON_HELM, IRON_SCRAP, ItemKind, LEATHER_CAP,
+    LEATHER_JERKIN, LEATHER_STRAP, PICKAXE, PLANK, RAW_MEAT, RUSTY_KNIFE, SCRAP_BREASTPLATE,
+    SHOVEL, SPEAR, SPOON, WOODEN_CLUB, WORN_BOOTS,
 };
 use crate::map::{Cover, Map, Tile, TilePos};
 use crate::player::Player;
@@ -47,7 +48,17 @@ const ELBOW_ROOM: f32 = 1.0;
 
 /// What a trader may have along: the chance of it out of 100, and the least and
 /// most of it.
-const OFFERS: [(&ItemKind, u32, i32, i32); 8] = [
+const OFFERS: [(&ItemKind, u32, i32, i32); 18] = [
+    (&SHOVEL, 15, 1, 1),
+    (&PICKAXE, 10, 1, 1),
+    (&RUSTY_KNIFE, 20, 1, 1),
+    (&WOODEN_CLUB, 15, 1, 1),
+    (&SPEAR, 10, 1, 1),
+    (&LEATHER_CAP, 20, 1, 1),
+    (&IRON_HELM, 8, 1, 1),
+    (&LEATHER_JERKIN, 15, 1, 1),
+    (&SCRAP_BREASTPLATE, 6, 1, 1),
+    (&WORN_BOOTS, 15, 1, 1),
     (&DRIED_MEAT, 55, 1, 6),
     (&RAW_MEAT, 20, 1, 4),
     (&SPOON, 30, 1, 4),

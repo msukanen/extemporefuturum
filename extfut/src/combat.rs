@@ -1,7 +1,7 @@
 //! Hit points, and blows traded at close quarters.
 //!
-//! Nobody carries anything yet, so every blow is an unarmed one. Like the map,
-//! this is plain Rust with no Godot types.
+//! Blows are the fighter's own attack plus what they wield, less what the one
+//! struck wears. Like the map, this is plain Rust with no Godot types.
 
 use crate::body::Body;
 use crate::map::{Map, TilePos};
@@ -19,6 +19,27 @@ pub struct Stats {
     /// the edge of the other's. Small things reach less far than big ones.
     pub melee_range: f32,
 }
+
+/// What equipment adds to somebody's [Stats]. Nobody's own stats change by it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gear {
+    /// Added to the damage of a blow.
+    pub attack: u32,
+    /// What the blows a second are multiplied by.
+    pub speed: f32,
+    /// Added to how far a blow lands, in tiles.
+    pub reach: f32,
+    /// Percent taken off the damage of blows suffered, at most [MOST_PROTECTION].
+    pub protection: u32,
+}
+
+impl Gear {
+    /// Nothing but what they were born with.
+    pub const NONE: Self = Self { attack: 0, speed: 1.0, reach: 0.0, protection: 0 };
+}
+
+/// No armor takes off more of a blow than this share, in percent.
+pub const MOST_PROTECTION: u32 = 80;
 
 /// Who a blow can land on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +69,9 @@ const ON_TIME: f32 = 0.0001;
 /// The state of somebody who can strike and be struck.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Fighter {
+    /// Their own, without what they carry.
     stats: Stats,
+    gear: Gear,
     hit_points: u32,
     /// Seconds until the next blow; ready at zero or below.
     wait: f32,
@@ -60,11 +83,33 @@ impl Fighter {
         if stats.hit_points == 0 {
             stats.hit_points = 1;
         }
-        Self { stats, hit_points: stats.hit_points, wait: 0.0 }
+        Self { stats, gear: Gear::NONE, hit_points: stats.hit_points, wait: 0.0 }
     }
 
-    pub const fn stats(&self) -> Stats {
-        self.stats
+    /// What they fight with, equipment included. Hit points stay their own.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            hit_points: self.stats.hit_points,
+            attack: self.stats.attack.saturating_add(self.gear.attack),
+            attack_speed: self.stats.attack_speed * self.gear.speed,
+            melee_range: self.stats.melee_range + self.gear.reach,
+        }
+    }
+
+    /// Takes up new equipment in place of the old.
+    pub fn equip(&mut self, gear: Gear) {
+        self.gear = gear;
+    }
+
+    /// What a blow of `damage` takes off, once armor has had its say: always at
+    /// least 1, short of a blow that does nothing at all.
+    pub fn taken(&self, damage: u32) -> u32 {
+        let through = 100 - self.gear.protection.min(MOST_PROTECTION);
+        if damage == 0 {
+            return 0;
+        }
+        let left = (u64::from(damage) * u64::from(through)).div_ceil(100).max(1);
+        left as u32
     }
 
     /// What is left of them.
@@ -99,10 +144,11 @@ impl Fighter {
         self.stats.attack = self.stats.attack.saturating_add(attack);
     }
 
-    /// Takes off hit points. True if that was the end of them.
+    /// Takes off hit points, less what armor stops (see [Fighter::taken]). True
+    /// if that was the end of them.
     pub fn hurt(&mut self, damage: u32) -> bool {
         let was_alive = self.is_alive();
-        self.hit_points = self.hit_points.saturating_sub(damage);
+        self.hit_points = self.hit_points.saturating_sub(self.taken(damage));
         was_alive && !self.is_alive()
     }
 
@@ -110,7 +156,7 @@ impl Fighter {
     /// within range, with nothing solid in between.
     pub fn reaches(&self, map: &Map, own: &Body, other: &Body) -> bool {
         let apart = (own.x - other.x).hypot(own.y - other.y);
-        apart <= own.radius + other.radius + self.stats.melee_range
+        apart <= own.radius + other.radius + self.stats().melee_range
             && clear_between(map, (own.x, own.y), (other.x, other.y))
     }
 
@@ -122,15 +168,16 @@ impl Fighter {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.wait <= ON_TIME && self.stats.attack_speed > 0.0
+        self.wait <= ON_TIME && self.stats().attack_speed > 0.0
     }
 
     /// Lands a blow on `other`, after which it takes a while to be ready again.
     /// True if it killed.
     pub fn strike(&mut self, other: &mut Self) -> bool {
         // Whatever this blow came late by counts towards the next.
-        self.wait += self.stats.attack_speed.recip();
-        other.hurt(self.stats.attack)
+        let stats = self.stats();
+        self.wait += stats.attack_speed.recip();
+        other.hurt(stats.attack)
     }
 
     /// Passes up the chance to strike. Time with nobody to hit is not saved up.

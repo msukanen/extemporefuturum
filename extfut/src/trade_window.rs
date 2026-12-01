@@ -551,6 +551,8 @@ fn about(item: Listed) -> String {
     let kind = item.kind;
     let use_of_it = if kind.heals() > 0 {
         format!("food, gives back {} hit points", kind.heals())
+    } else if let Some(fitting) = kind.fitting() {
+        format!("equipment, {}", fitting.describe())
     } else if kind.materials().is_empty() {
         "junk".to_string()
     } else {

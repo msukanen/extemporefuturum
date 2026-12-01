@@ -7,6 +7,7 @@ pub mod combat;
 pub mod critter;
 mod cutaway;
 pub mod enemy;
+pub mod equipment;
 pub mod experience;
 pub mod ground;
 pub mod inventory;

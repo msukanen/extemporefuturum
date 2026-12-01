@@ -5,10 +5,11 @@
 
 use crate::body::{BODY_RADIUS, Body};
 use crate::combat::{Fighter, Stats};
+use crate::equipment::{Digger, Equipment};
 use crate::experience::Experience;
 use crate::inventory::{Inventory, Stack};
-use crate::item::ItemKind;
-use crate::map::{Cover, Map, TilePos};
+use crate::item::{ItemKind, Slot};
+use crate::map::{Cover, Dig, Map, TilePos};
 use crate::strength;
 
 /// Radius of the player's body.
@@ -38,8 +39,25 @@ pub enum Used {
     Ate { kind: &'static ItemKind, healed: u32 },
     /// Food, kept for when it is of some good.
     NotHurt,
+    /// Equipment, now in use. Whatever it replaced is back among the rest.
+    Equipped { kind: &'static ItemKind, replaced: Option<&'static ItemKind> },
     /// Nothing is to be done with it.
     Useless,
+}
+
+/// What came of digging at a tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dug {
+    /// A bout of digging, and what is left of the rubble.
+    Bout(Dig),
+    /// Still getting their breath, or rather their arms back, from the last bout.
+    Resting,
+    /// The tile is beyond their reach.
+    Far,
+    /// There is no rubble there.
+    Nothing,
+    /// The dead dig no more.
+    Dead,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +69,9 @@ pub struct Player {
     experience: Experience,
     /// Money, which weighs nothing.
     coins: u32,
+    equipment: Equipment,
+    /// Seconds until the next bout of digging; ready at zero or below.
+    dig_wait: f32,
 }
 
 impl Player {
@@ -63,10 +84,12 @@ impl Player {
             inventory: Inventory::new(),
             experience: Experience::new(),
             coins: 0,
+            equipment: Equipment::new(),
+            dig_wait: 0.0,
         }
     }
 
-    pub const fn stats(&self) -> Stats {
+    pub fn stats(&self) -> Stats {
         self.fighter.stats()
     }
 
@@ -74,6 +97,7 @@ impl Player {
     /// this add to it.
     pub fn set_stats(&mut self, stats: Stats) {
         self.fighter = Fighter::new(stats);
+        self.fighter.equip(self.equipment.gear());
     }
 
     /// What is left of them; none once they are dead.
@@ -138,6 +162,16 @@ impl Player {
         &self.inventory
     }
 
+    /// What they have equipped.
+    pub const fn equipment(&self) -> &Equipment {
+        &self.equipment
+    }
+
+    /// Everything they carry, equipped or not, in grams.
+    pub fn load(&self) -> u32 {
+        self.inventory.grams().saturating_add(self.equipment.grams())
+    }
+
     /// Grams they can carry, which goes by strength. One grown weaker keeps what
     /// they have, but can take no more until under this.
     pub const fn capacity(&self) -> u32 {
@@ -150,8 +184,81 @@ impl Player {
         if !self.is_alive() {
             return 0;
         }
-        let room = self.capacity().saturating_sub(self.inventory.grams());
+        let room = self.capacity().saturating_sub(self.load());
         self.inventory.add(kind, count, room)
+    }
+
+    /// Takes the equipment from stack number `index` into use, in the place it
+    /// belongs, and puts back what was there. Returns what that was, or `None`
+    /// if it cannot be equipped, there is no such stack, or they are dead.
+    pub fn equip(&mut self, index: usize) -> Option<Used> {
+        let kind = self.inventory.stacks().get(index)?.kind();
+        kind.fitting()?;
+        if !self.is_alive() {
+            return None;
+        }
+        self.inventory.remove(index, 1);
+        let replaced = self.equipment.put(kind).ok()?;
+        if let Some(old) = replaced {
+            // What they already carried needs no room that they did not have.
+            self.inventory.add(old, 1, u32::MAX);
+        }
+        self.fighter.equip(self.equipment.gear());
+        Some(Used::Equipped { kind, replaced })
+    }
+
+    /// Takes what is in `slot` off and puts it with the rest of what they carry.
+    /// Returns it, or `None` if there was nothing there or they are dead.
+    pub fn unequip(&mut self, slot: Slot) -> Option<&'static ItemKind> {
+        if !self.is_alive() {
+            return None;
+        }
+        let kind = self.equipment.take(slot)?;
+        self.inventory.add(kind, 1, u32::MAX);
+        self.fighter.equip(self.equipment.gear());
+        Some(kind)
+    }
+
+    /// What they dig with.
+    pub fn digger(&self) -> Digger {
+        self.equipment.digger()
+    }
+
+    /// Whether another bout of digging may begin.
+    pub fn can_dig(&self) -> bool {
+        self.dig_wait <= 0.0001
+    }
+
+    /// Lets time pass towards being able to dig again. Time spent with nothing
+    /// to dig is not saved up.
+    pub fn rest(&mut self, seconds: f32) {
+        if self.dig_wait > 0.0001 {
+            self.dig_wait = (self.dig_wait - seconds).max(-seconds);
+        } else {
+            self.dig_wait = 0.0;
+        }
+    }
+
+    /// Digs at the rubble on `pos`, with what they have to dig with, if it is
+    /// within reach and they are rested. A bout takes [Digger::interval] to
+    /// recover from, however it went.
+    pub fn dig(&mut self, map: &mut Map, pos: TilePos) -> Dug {
+        if !self.is_alive() {
+            return Dug::Dead;
+        }
+        if map.rubble(pos).is_none() {
+            return Dug::Nothing;
+        }
+        if !self.can_reach(pos) {
+            return Dug::Far;
+        }
+        if !self.can_dig() {
+            return Dug::Resting;
+        }
+        let digger = self.digger();
+        // A bout that came late makes up for it in the next.
+        self.dig_wait += digger.interval;
+        map.dig(pos, digger.effort).map_or(Dug::Nothing, Dug::Bout)
     }
 
     /// Takes up to `count` items out of stack number `index`, for putting down
@@ -170,6 +277,9 @@ impl Player {
         let kind = self.inventory.stacks().get(index)?.kind();
         if !self.is_alive() {
             return None;
+        }
+        if kind.fitting().is_some() {
+            return self.equip(index);
         }
         Some(if kind.heals() == 0 {
             Used::Useless

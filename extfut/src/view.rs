@@ -10,7 +10,8 @@ use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
-    INode3D, Input, InputEvent, InputEventKey, InputEventMouseButton, InputEventMouseMotion, Label,
+    INode3D, Input, InputEvent, InputEventKey, InputEventMouse, InputEventMouseButton,
+    InputEventMouseMotion, Label,
     Label3D, Material, Mesh, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
     ShaderMaterial,
     SphereMesh, StandardMaterial3D, StyleBoxFlat, TorusMesh, WorldEnvironment,
@@ -32,7 +33,8 @@ use crate::map::{
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
-use crate::player::{PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
+use crate::item::Slot;
+use crate::player::{Dug, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::trade::{News, TRADER_RADIUS, Visits};
@@ -49,8 +51,6 @@ const WATER_DROP: f32 = 0.3;
 const WATER_DEPTH: f32 = 0.3;
 /// Height of an untouched heap of rubble; it sinks as it is dug.
 const RUBBLE_HEIGHT: f32 = 1.0;
-/// Digging effort spent per click.
-const CLICK_EFFORT: u32 = 1;
 /// Most collapses the preview asks for.
 const MAX_PREVIEW_COLLAPSES: u32 = 40;
 /// How close to the pointer a collapse called by key lands.
@@ -82,7 +82,7 @@ const PREVIEW_CRITTERS: u32 = 8;
 /// Piles of loose items the preview asks for to begin with.
 const PREVIEW_ITEMS: u32 = 40;
 /// Most stacks the inventory lists at once.
-const LISTED_STACKS: usize = 16;
+const LISTED_STACKS: usize = 10;
 /// The room kept in sight around a critter or item near the player.
 const SMALL_REVEAL: f32 = 0.8;
 /// Size of the bar showing what a hurt critter has left.
@@ -210,8 +210,14 @@ pub struct MapView {
     /// The list of what the player carries.
     inventory_panel: Option<Gd<Label>>,
     inventory_open: bool,
-    /// The stack picked out in the inventory.
+    /// The row picked out in the inventory: first the places for equipment, then
+    /// the stacks.
     selected: usize,
+    /// Whether the left mouse button went down on something to dig, and so
+    /// keeps digging for as long as it is held.
+    digging: bool,
+    /// Where the pointer was last seen, in the view's own coordinates.
+    pointer: Vector2,
     /// The trader who now and then comes by.
     visits: Visits,
     trader_figure: Option<Gd<Node3D>>,
@@ -286,6 +292,8 @@ impl INode3D for MapView {
             inventory_panel: None,
             inventory_open: false,
             selected: 0,
+            digging: false,
+            pointer: Vector2::ZERO,
             visits: Visits::new(0),
             trader_figure: None,
             trade_window: None,
@@ -361,6 +369,7 @@ impl INode3D for MapView {
         let mut climbed = None;
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             let delta = delta as f32;
+            player.rest(delta);
             let trader = self.visits.trader();
             self.horde.update_around(map, player, &mut self.flock, trader, heading, delta);
             let level = player.level();
@@ -372,6 +381,7 @@ impl INode3D for MapView {
             }
             pickups = self.ground.collect(map, player);
         }
+        self.keep_digging();
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
         self.show_experience(&blows, climbed);
@@ -387,6 +397,9 @@ impl INode3D for MapView {
 
     /// The mouse over the trade window, which gets it before anything else.
     fn input(&mut self, event: Gd<InputEvent>) {
+        if let Ok(mouse) = event.clone().try_cast::<InputEventMouse>() {
+            self.pointer = mouse.get_position();
+        }
         let Some(window) = self.trade_window.as_mut().filter(|window| window.is_open()) else {
             return;
         };
@@ -497,7 +510,8 @@ impl INode3D for MapView {
                     if self.trader_under(at) {
                         self.open_trade();
                     } else {
-                        self.dig_under(at);
+                        self.digging = true;
+                        self.dig_under(at, false);
                     }
                 }
                 MouseButton::WHEEL_UP => self.scale_zoom(1.0 / 1.15),
@@ -769,7 +783,7 @@ impl MapView {
     /// What the player's load weighs, in grams.
     #[func]
     pub fn carried_grams(&self) -> i64 {
-        self.player.as_ref().map_or(0, |player| i64::from(player.inventory().grams()))
+        self.player.as_ref().map_or(0, |player| i64::from(player.load()))
     }
 
     /// What the player can carry, in grams.
@@ -805,6 +819,13 @@ impl MapView {
             Used::Ate { kind, healed } => {
                 godot_print!("You eat the {} (+{healed}).", kind.name());
                 self.float(at, &format!("+{healed}"), Color::from_rgb(0.4, 1.0, 0.45), 80);
+            }
+            Used::Equipped { kind, replaced } => {
+                godot_print!("You equip the {}.", kind.name());
+                if let Some(old) = replaced {
+                    godot_print!("The {} goes back in the pack.", old.name());
+                }
+                self.float(at, kind.name(), Color::from_rgb(0.6, 0.85, 1.0), 64);
             }
             Used::NotHurt => self.float(at, "not hurt", plain, 64),
             Used::Useless => self.float(at, "no use for that", plain, 64),
@@ -974,21 +995,76 @@ impl MapView {
         self.draw(); // for the help text
     }
 
-    /// Digs once at tile `x`, `y`. False if there is no rubble there.
+    /// Has the player dig once at tile `x`, `y` with what they dig with. False
+    /// if nothing came of it: no rubble there, out of reach, or still resting
+    /// from the last bout.
     #[func]
     pub fn dig(&mut self, x: i32, y: i32) -> bool {
-        let dug = self
-            .map
-            .as_mut()
-            .and_then(|map| map.dig(TilePos::new(x, y), CLICK_EFFORT));
-        if let Some(outcome) = dug {
-            if outcome == Dig::Cleared {
-                godot_print!("Cleared the rubble at {x}, {y}.");
-            }
-            self.draw();
-        }
-        dug.is_some()
+        matches!(self.dig_at(TilePos::new(x, y), false), Dug::Bout(_))
     }
+
+    /// Has the player dig at `pos`, and shows what came of it, in words too
+    /// unless `quiet`.
+    fn dig_at(&mut self, pos: TilePos, quiet: bool) -> Dug {
+        let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_mut()) else {
+            return Dug::Nothing;
+        };
+        let dug = player.dig(map, pos);
+        match dug {
+            Dug::Bout(outcome) => {
+                if outcome == Dig::Cleared {
+                    godot_print!("Cleared the rubble at {}, {}.", pos.x, pos.y);
+                }
+                self.draw();
+            }
+            Dug::Far if !quiet => godot_print!("That rubble is out of reach."),
+            _ => {}
+        }
+        dug
+    }
+
+    /// The player's digging tool, or `"bare hands"`.
+    #[func]
+    pub fn digging_with(&self) -> GString {
+        let tool = self.player.as_ref().and_then(|p| p.equipment().worn(Slot::Tool));
+        tool.map_or("bare hands", ItemKind::name).into()
+    }
+
+    /// Has the player take off what is in the equipment place numbered `slot`
+    /// (see [Slot::ALL]). False if there was nothing there.
+    #[func]
+    pub fn unequip(&mut self, slot: i64) -> bool {
+        let Some(slot) = usize::try_from(slot).ok().and_then(|slot| Slot::ALL.get(slot)) else {
+            return false;
+        };
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        let Some(kind) = player.unequip(*slot) else {
+            return false;
+        };
+        let at = player.position();
+        godot_print!("You take off the {}.", kind.name());
+        self.float(at, &format!("off: {}", kind.name()), Color::from_rgb(0.85, 0.85, 0.85), 64);
+        self.place_figures();
+        true
+    }
+
+    /// What the player has equipped, as `"place: item"` lines, by place.
+    #[func]
+    pub fn equipped(&self) -> Array<GString> {
+        let Some(player) = self.player.as_ref() else {
+            return Array::new();
+        };
+        Slot::ALL
+            .iter()
+            .map(|&slot| {
+                let name = player.equipment().worn(slot).map_or("nothing", ItemKind::name);
+                GString::from(&format!("{}: {name}", slot.name()))
+            })
+            .collect()
+    }
+
 
     /// Threatens a collapse near tile `x`, `y`, to fall after `warning_ms`
     /// (zero for a trap). False if there is no suitable spot.
@@ -1278,7 +1354,7 @@ impl MapView {
 
     /// Digs the rubble seen at a point on the screen, if the player can reach
     /// it.
-    fn dig_under(&mut self, screen: Vector2) {
+    fn dig_under(&mut self, screen: Vector2, quiet: bool) {
         let Some(camera) = self.camera.as_ref() else {
             return;
         };
@@ -1298,12 +1374,22 @@ impl MapView {
                 (height <= self.heap_height(left)).then_some(pos)
             });
         if let Some(pos) = hit {
-            if self.player.as_ref().is_some_and(|player| player.can_reach(pos)) {
-                self.dig(pos.x, pos.y);
-            } else {
-                godot_print!("That rubble is out of reach.");
-            }
+            self.dig_at(pos, quiet);
         }
+    }
+
+    /// Goes on digging at whatever rubble is under the pointer for as long as
+    /// the left button is held, at the pace the tool allows.
+    fn keep_digging(&mut self) {
+        if !self.digging {
+            return;
+        }
+        let held = Input::singleton().is_mouse_button_pressed(MouseButton::LEFT);
+        if !held || self.trading() {
+            self.digging = false;
+            return;
+        }
+        self.dig_under(self.pointer, true);
     }
 
     /// How tall rubble stands with `left` effort still to go.
@@ -1429,14 +1515,14 @@ impl MapView {
                  5 / 6: your strength {}   7 / 8: critters {}\n\
                  Right mouse (hold): strike the nearest enemy or critter in range\n\
                  Enter: start over   Walk onto things to pick them up\n\
-                 I: inventory   9 / 0: piles of loose items {}\n\
+                 I: inventory (Enter equips)   9 / 0: piles of loose items {}\n\
                  O (or click them): trade with a trader   L: call one over\n\
                  attack {}, {} blows a second, range {}\n\
                  Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
                  R / T: wider pockets kept {}%\n\
                  V: river {}   N / M: river width {}\n\
                  G / H: collapses asked {}   B: may cut off: {}\n\
-                 Left click: dig rubble within reach ({} tiles left)\n\
+                 Left click (hold): dig rubble within reach ({} tiles left)\n\
                  X: collapse near pointer, with warning   Y: sprung trap\n\
                  U: river bursts in, with warning",
                 self.seed,
@@ -1745,12 +1831,25 @@ impl MapView {
     /// Acts on a key meant for the inventory. False if it was not.
     fn inventory_key(&mut self, key: Key, shift: bool) -> bool {
         let stacks = self.player.as_ref().map_or(0, |p| p.inventory().stacks().len());
+        // What is picked is a place for equipment, or else a stack.
+        let place = Slot::ALL.get(self.selected).copied();
+        let stack = self.selected.checked_sub(Slot::ALL.len());
         match key {
             Key::UP => self.selected = self.selected.saturating_sub(1),
-            Key::DOWN => self.selected = (self.selected + 1).min(stacks.saturating_sub(1)),
-            Key::ENTER => self.use_item(self.selected as i64),
+            Key::DOWN => {
+                self.selected = (self.selected + 1).min((Slot::ALL.len() + stacks).saturating_sub(1));
+            }
+            Key::ENTER => match (place, stack) {
+                (Some(place), _) => {
+                    self.unequip(place.index() as i64);
+                }
+                (None, Some(stack)) => self.use_item(stack as i64),
+                _ => {}
+            },
             Key::DELETE => {
-                self.drop_item(self.selected as i64, shift);
+                if let Some(stack) = stack {
+                    self.drop_item(stack as i64, shift);
+                }
             }
             _ => return false,
         }
@@ -1766,18 +1865,35 @@ impl MapView {
         };
         panel.set_visible(self.inventory_open);
         let stacks = player.inventory().stacks();
-        self.selected = self.selected.min(stacks.len().saturating_sub(1));
+        let rows = Slot::ALL.len() + stacks.len();
+        self.selected = self.selected.min(rows - 1);
         let mut lines = vec![
             "Inventory   (I / Esc: close)".to_string(),
             format!("Carrying {}   {}", load(player), money(player.coins())),
             String::new(),
         ];
+        for slot in Slot::ALL {
+            let mark = if slot.index() == self.selected { ">" } else { "   " };
+            let held = match player.equipment().worn(slot) {
+                Some(kind) => {
+                    let fitting = kind.fitting().map(|fitting| fitting.describe());
+                    format!("{}   ({})", kind.name(), fitting.unwrap_or_default())
+                }
+                None => match slot {
+                    Slot::Tool => "bare hands".to_string(),
+                    _ => "-".to_string(),
+                },
+            };
+            lines.push(format!("{mark} {:<7} {held}", slot.name()));
+        }
+        lines.push(format!("    Armor stops {}% of damage", player.equipment().gear().protection));
+        lines.push(String::new());
         if stacks.is_empty() {
-            lines.push("Nothing at all.".to_string());
+            lines.push("Nothing carried.".to_string());
         }
         // As many as fit, with the picked one among them.
-        let first = self
-            .selected
+        let picked = self.selected.saturating_sub(Slot::ALL.len());
+        let first = picked
             .saturating_sub(LISTED_STACKS / 2)
             .min(stacks.len().saturating_sub(LISTED_STACKS));
         if first > 0 {
@@ -1785,15 +1901,19 @@ impl MapView {
         }
         for (index, stack) in stacks.iter().enumerate().skip(first).take(LISTED_STACKS) {
             let kind = stack.kind();
-            let mark = if index == self.selected { ">" } else { "   " };
+            let mark = if index + Slot::ALL.len() == self.selected { ">" } else { "   " };
             let count = if kind.stacks() {
                 format!("   {} of {}", stack.count(), kind.stack_limit())
             } else {
                 String::new()
             };
-            let food = if kind.heals() > 0 { "   (food)" } else { "" };
+            let note = match kind.fitting() {
+                _ if kind.heals() > 0 => "   (food)".to_string(),
+                Some(fitting) => format!("   ({})", fitting.describe()),
+                None => String::new(),
+            };
             lines.push(format!(
-                "{mark} {}{count}   {}{food}",
+                "{mark} {}{count}   {}{note}",
                 kind.name(),
                 kilograms(stack.grams())
             ));
@@ -1803,7 +1923,7 @@ impl MapView {
             lines.push(format!("    ... {below} more below"));
         }
         lines.push(String::new());
-        lines.push("Up / Down: choose   Enter: eat".to_string());
+        lines.push("Up / Down: choose   Enter: eat, equip, or take off".to_string());
         lines.push("Delete: drop one   Shift + Delete: drop the stack".to_string());
         panel.set_text(&lines.join("\n"));
     }
@@ -2486,7 +2606,7 @@ fn standing(player: &Player) -> String {
 pub(crate) fn load(player: &Player) -> String {
     format!(
         "{} of {}",
-        kilograms(player.inventory().grams()),
+        kilograms(player.load()),
         kilograms(player.capacity())
     )
 }

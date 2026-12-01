@@ -23,7 +23,8 @@ yet.
 
 | Sound | When | Hook | Status |
 |---|---|---|---|
-| Dig strike (varies with tool) | Each bout of digging | `Map::dig()` gives `Dig::Remaining` | built (tools planned) |
+| Dig strike (varies with tool) | Each bout of digging | `Player::dig()` gives `Dug::Bout`; `Player::digger()` for the tool | built (tools planned) |
+| Dig strike that did nothing: a dull thud, or a tool bouncing | Held on rubble out of reach | `Dug::Far` | suggested |
 | Rubble giving way | A tile is cleared | `Map::dig()` gives `Dig::Cleared` | built |
 | Digging into soil or sand | Digging for buried things | - | planned |
 | Treasure found | Something buried is uncovered | - | planned |
@@ -90,6 +91,15 @@ yet.
 | Yelp | The player's blow lands on it | a `Blow` at `Target::Critter` | built |
 | Death squeak | It is killed | `Blow::fatal` with `Target::Critter` | built |
 | Soft plop | Meat drops where it fell | `Flock::take_remains()` | built |
+
+## Equipment
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Buckles and a rattle, by material | Equipping or taking off | `Used::Equipped`, `Player::unequip()` | suggested |
+| Swish, by weapon | A blow is struck | a `Blow` landing on an enemy or critter | suggested |
+| Thump on armor, duller the better it is | A blow lands on the player | a `Blow` with `Target::Player`; `Equipment::gear()` | suggested |
+| Armor rattle while moving | Walking in heavy armor | `Equipment::gear().protection` | suggested |
 
 ## Traders
 

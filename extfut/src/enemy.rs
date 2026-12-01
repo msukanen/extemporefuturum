@@ -151,7 +151,7 @@ impl Enemy {
         self.build
     }
 
-    pub const fn stats(&self) -> Stats {
+    pub fn stats(&self) -> Stats {
         self.fighter.stats()
     }
 
@@ -471,11 +471,13 @@ impl Horde {
                     continue;
                 }
                 if player.is_alive() && enemy.fighter.reaches(map, &enemy.body, &player.body) {
+                    // What gets through armor, which is what the blow does.
+                    let damage = player.fighter.taken(enemy.stats().attack);
                     let fatal = enemy.fighter.strike(&mut player.fighter);
                     blows.push(Blow {
                         target: Target::Player,
                         at: player.position(),
-                        damage: enemy.stats().attack,
+                        damage,
                         fatal,
                         experience: 0,
                     });

@@ -3,7 +3,8 @@
 //! Whatever gets buried stays where it is, out of reach until dug out.
 
 use crate::item::{
-    BRASS_BUTTON, CRACKED_CAULDRON, IRON_SCRAP, ItemKind, LEATHER_STRAP, ODD_PEBBLE, PLANK, SPOON,
+    BRASS_BUTTON, CRACKED_CAULDRON, IRON_SCRAP, ItemKind, LEATHER_CAP, LEATHER_STRAP, ODD_PEBBLE,
+    PLANK, SHOVEL, SPOON, WOODEN_CLUB, WORN_BOOTS,
 };
 use crate::map::{Map, TilePos};
 use crate::player::{PLAYER_RADIUS, Player};
@@ -15,7 +16,11 @@ pub const PICK_REACH: f32 = PLAYER_RADIUS + 0.25;
 pub const MAX_SCATTERED: u32 = 200;
 
 /// What gets scattered about, and the most of it in one place.
-const LOOT: [(&ItemKind, i32); 7] = [
+const LOOT: [(&ItemKind, i32); 11] = [
+    (&SHOVEL, 1),
+    (&WOODEN_CLUB, 1),
+    (&LEATHER_CAP, 1),
+    (&WORN_BOOTS, 1),
     (&SPOON, 6),
     (&IRON_SCRAP, 3),
     (&PLANK, 3),
