@@ -417,3 +417,35 @@ fn time_with_nothing_to_dig_is_not_saved_up() {
     assert!(matches!(player.dig(&mut map, rubble), Dug::Bout(_)));
     assert_eq!(player.dig(&mut map, rubble), Dug::Resting);
 }
+
+#[test]
+fn items_fall_into_categories_with_their_own_pictures() {
+    use extfut::item::{Category, DRIED_MEAT, IRON_SCRAP, ODD_PEBBLE, RAW_MEAT};
+    for weapon in [&RUSTY_KNIFE, &WOODEN_CLUB, &SPEAR] {
+        assert_eq!(weapon.category(), Category::Weapon);
+    }
+    for tool in [&SHOVEL, &PICKAXE] {
+        assert_eq!(tool.category(), Category::Tool);
+    }
+    for armor in [&LEATHER_CAP, &IRON_HELM, &LEATHER_JERKIN, &SCRAP_BREASTPLATE, &WORN_BOOTS] {
+        assert_eq!(armor.category(), Category::Armor);
+    }
+    for food in [&RAW_MEAT, &DRIED_MEAT] {
+        assert_eq!(food.category(), Category::Food);
+    }
+    for other in [&SPOON, &IRON_SCRAP, &ODD_PEBBLE, &CRACKED_CAULDRON] {
+        assert_eq!(other.category(), Category::Other);
+    }
+    let icons = [Category::Weapon, Category::Tool, Category::Armor, Category::Food, Category::Other]
+        .map(Category::icon);
+    for (at, icon) in icons.iter().enumerate() {
+        assert!(!icon.is_empty());
+        assert!(!icons[..at].contains(icon), "two categories share {icon}");
+    }
+    assert!(SPEAR.label().starts_with(Category::Weapon.icon()));
+    assert!(SPEAR.label().ends_with(SPEAR.name()));
+    // Where each kind of equipment goes has the same picture as the thing.
+    assert_eq!(Slot::Weapon.category(), Category::Weapon);
+    assert_eq!(Slot::Head.category(), Category::Armor);
+    assert_eq!(Slot::Tool.category(), Category::Tool);
+}

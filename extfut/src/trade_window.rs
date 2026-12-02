@@ -350,7 +350,7 @@ impl TradeWindow {
                             0 => "-".to_string(),
                             price => money(price),
                         };
-                        let name = item.kind.name().to_string();
+                        let name = item.kind.label();
                         ([name, format!("x {}", item.count), price], Color::WHITE)
                     }
                     Some(&Line::Heading(words)) => {
@@ -586,7 +586,7 @@ fn about(item: Listed) -> String {
     };
     format!(
         "{}: {use_of_it}\n{} each, {stacking}; made of {made}\n{prices}",
-        kind.name(),
+        kind.label(),
         kilograms(kind.grams())
     )
 }

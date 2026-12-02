@@ -146,3 +146,8 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 * The map can keep reporting the full danger zone; how much of it to show is the
   view's business.
 * Whatever is shown must still give the player enough notice to get clear.
+
+## Item icons
+
+- Items show a picture of their category before the name (weapon, tool, armor, food, other), so lists do not rely on English words. For now they are emoji from the engine's fallback font; real icon art could replace them later, ideally one per kind and not only per category.
+- The category of an item follows from what it does (`ItemKind::category`), so new kinds get the right picture without being told.

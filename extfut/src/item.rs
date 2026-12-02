@@ -56,6 +56,42 @@ impl Slot {
     }
 }
 
+/// What sort of thing an item is, for telling them apart at a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    Weapon,
+    Tool,
+    Armor,
+    Food,
+    /// Everything else: materials, trinkets and junk.
+    Other,
+}
+
+impl Category {
+    /// A picture that says it without words, for those who do not read the
+    /// words. A symbol or emoji, so whatever draws it needs a font that has it.
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::Weapon => "\u{2694}",
+            Self::Tool => "\u{26cf}",
+            Self::Armor => "\u{1f6e1}",
+            Self::Food => "\u{1f356}",
+            Self::Other => "\u{1f4e6}",
+        }
+    }
+}
+
+impl Slot {
+    /// The kind of thing that goes there.
+    pub const fn category(self) -> Category {
+        match self {
+            Self::Weapon => Category::Weapon,
+            Self::Tool => Category::Tool,
+            Self::Head | Self::Body | Self::Feet => Category::Armor,
+        }
+    }
+}
+
 /// What an item does for whoever has it equipped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fitting {
@@ -184,6 +220,22 @@ impl ItemKind {
 
     pub const fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// What sort of thing it is.
+    pub const fn category(&self) -> Category {
+        match self.fitting {
+            Some(Fitting::Weapon { .. }) => Category::Weapon,
+            Some(Fitting::Digger { .. }) => Category::Tool,
+            Some(Fitting::Armor { .. }) => Category::Armor,
+            None if self.heals > 0 => Category::Food,
+            None => Category::Other,
+        }
+    }
+
+    /// Its [Category]'s picture followed by its name, as lists show it.
+    pub fn label(&self) -> String {
+        format!("{} {}", self.category().icon(), self.name)
     }
 
     /// What equipping it does, if it can be equipped.

@@ -967,7 +967,7 @@ impl MapView {
                 if let Some(old) = replaced {
                     godot_print!("The {} goes back in the pack.", old.name());
                 }
-                self.float(at, kind.name(), Color::from_rgb(0.6, 0.85, 1.0), 64);
+                self.float(at, &kind.label(), Color::from_rgb(0.6, 0.85, 1.0), 64);
             }
             Used::NotHurt => self.float(at, "not hurt", plain, 64),
             Used::Useless => self.float(at, "no use for that", plain, 64),
@@ -2063,7 +2063,7 @@ impl MapView {
                     _ => "-".to_string(),
                 },
             };
-            lines.push(format!("{mark} {:<7} {held}", slot.name()));
+            lines.push(format!("{mark} {} {:<7} {held}", slot.category().icon(), slot.name()));
         }
         lines.push(format!("    Armor stops {}% of damage", player.equipment().gear().protection));
         lines.push(String::new());
@@ -2093,7 +2093,7 @@ impl MapView {
             };
             lines.push(format!(
                 "{mark} {}{count}   {}{note}",
-                kind.name(),
+                kind.label(),
                 kilograms(stack.grams())
             ));
         }
@@ -2112,7 +2112,7 @@ impl MapView {
         for pickup in pickups {
             let name = pickup.kind.name();
             if pickup.taken > 0 {
-                let text = format!("+{} {name}", pickup.taken);
+                let text = format!("+{} {}", pickup.taken, pickup.kind.label());
                 self.float(pickup.at, &text, Color::from_rgb(0.95, 0.95, 1.0), 56);
                 godot_print!("You pick up {} {name}.", pickup.taken);
             }
