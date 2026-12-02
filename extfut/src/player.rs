@@ -10,7 +10,9 @@ use crate::experience::Experience;
 use crate::inventory::{Inventory, Stack};
 use crate::item::{ItemKind, Slot};
 use crate::map::{Cover, Dig, Map, TilePos};
+use crate::stamina::{self, STAMINA_PER_LEVEL, Stamina};
 use crate::strength;
+use crate::swimming::{self, DROWNING, Swimming};
 
 /// Radius of the player's body.
 pub const PLAYER_RADIUS: f32 = BODY_RADIUS;
@@ -70,6 +72,10 @@ pub struct Player {
     /// Money, which weighs nothing.
     coins: u32,
     equipment: Equipment,
+    stamina: Stamina,
+    swimming: Swimming,
+    /// Drowning that has not yet come to a whole hit point.
+    strain: f32,
     /// Seconds until the next bout of digging; ready at zero or below.
     dig_wait: f32,
 }
@@ -85,6 +91,9 @@ impl Player {
             experience: Experience::new(),
             coins: 0,
             equipment: Equipment::new(),
+            stamina: Stamina::new(),
+            swimming: Swimming::new(),
+            strain: 0.0,
             dig_wait: 0.0,
         }
     }
@@ -138,6 +147,7 @@ impl Player {
             return 0;
         }
         let levels = self.experience.gain(points);
+        self.stamina.grow(levels * STAMINA_PER_LEVEL);
         self.fighter.toughen(levels * HIT_POINTS_PER_LEVEL, levels * ATTACK_PER_LEVEL);
         levels
     }
@@ -335,18 +345,98 @@ impl Player {
         self.body.tile()
     }
 
-    /// The share of [WALK_SPEED] the ground underfoot allows.
+    /// The share of [WALK_SPEED] the ground underfoot allows them, as the
+    /// swimmer and the tired they are.
     pub fn pace(&self, map: &Map) -> f32 {
-        self.body.pace(map)
+        swimming::pace(map.cover(self.tile()), self.swimming.level(), self.is_exhausted())
+    }
+
+    /// What they have left to swim and the like with.
+    pub const fn stamina(&self) -> f32 {
+        self.stamina.current()
+    }
+
+    /// The most stamina they can have, which grows with the level.
+    pub const fn stamina_capacity(&self) -> u32 {
+        stamina::capacity(self.level())
+    }
+
+    /// Whether they ran out of stamina and have not got enough back. Everything
+    /// takes them longer meanwhile.
+    pub const fn is_exhausted(&self) -> bool {
+        self.stamina.is_exhausted()
+    }
+
+    /// Gives them all their stamina back at once.
+    pub fn catch_breath(&mut self) {
+        self.stamina.refill(self.stamina_capacity());
+        self.strain = 0.0;
+    }
+
+    /// How well they swim, from 0 to [MAX_SWIMMING](swimming::MAX_SWIMMING).
+    pub fn swimming(&self) -> u32 {
+        self.swimming.level()
+    }
+
+    /// Seconds of practice towards the next level of swimming, and how many that
+    /// takes. `None` for the best there is.
+    pub fn swimming_progress(&self) -> Option<(f32, f32)> {
+        self.swimming.progress()
+    }
+
+    /// Makes them swim as well as `level` (at most the best there is), with no
+    /// practice towards the next.
+    pub fn set_swimming(&mut self, level: u32) {
+        self.swimming = Swimming::of_level(level);
+    }
+
+    /// Lets `seconds` pass with them on `cover`: swimming and wading wear them
+    /// out and teach them something, as less so the better they swim; out of the
+    /// water they get their breath back. Those exhausted in deep water drown, a
+    /// little at a time. Returns how many levels of swimming they gained.
+    fn tire(&mut self, cover: Option<Cover>, seconds: f32) -> u32 {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return 0;
+        }
+        let capacity = self.stamina_capacity();
+        self.stamina.fit_to(capacity);
+        let Some(water) = cover.filter(|cover| cover.is_water()) else {
+            self.stamina.regain(seconds, capacity);
+            self.strain = 0.0;
+            return 0;
+        };
+        let level = self.swimming.level();
+        self.stamina.spend(swimming::drain(Some(water), level) * seconds);
+        let deep = water == Cover::Deep;
+        let practice = if deep { seconds } else { seconds * swimming::WADING_PRACTICE };
+        let gained = self.swimming.practise(practice);
+        if deep && self.stamina.is_exhausted() {
+            self.strain += DROWNING * seconds;
+            let whole = self.strain.floor();
+            self.strain -= whole;
+            self.fighter.wound(whole as u32);
+        } else {
+            self.strain = 0.0;
+        }
+        gained
     }
 
     /// Walks for `seconds` towards `dx`, `dy`, sliding along whatever is in the
     /// way. A direction longer than 1 is shortened to 1, so that diagonals are
     /// no faster; a shorter one walks slower.
-    pub fn walk(&mut self, map: &Map, dx: f32, dy: f32, seconds: f32) {
-        if self.is_alive() {
-            self.body.walk(map, dx, dy, WALK_SPEED, seconds);
+    ///
+    /// Whatever the player stands in wears on them (see [Player::tire]), and
+    /// standing still in deep water as much as swimming. Returns how many levels
+    /// of swimming they gained.
+    pub fn walk(&mut self, map: &Map, dx: f32, dy: f32, seconds: f32) -> u32 {
+        if !self.is_alive() {
+            return 0;
         }
+        let gained = self.tire(map.cover(self.tile()), seconds);
+        let (level, exhausted) = (self.swimming.level(), self.is_exhausted());
+        let pace = |cover| swimming::pace(cover, level, exhausted);
+        self.body.walk_with(map, dx, dy, WALK_SPEED, seconds, pace);
+        gained
     }
 
     /// Whether the whole body is on passable ground.

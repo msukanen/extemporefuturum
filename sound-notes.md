@@ -31,6 +31,18 @@ yet.
 | Junk find (a spoon's sad clink) | Only odds and ends turn up | - | planned |
 | Rubble dumped into water | Building a bridge or footing | - | planned |
 
+## Stamina and swimming
+
+| Sound | When | Hook | Status |
+|---|---|---|---|
+| Splashing, heavier the worse the swimmer | Moving through deep water | `swimming::pace()`, `Player::swimming()` | suggested |
+| Wading splash | Moving through shallows | `Cover::Shallow` | suggested |
+| Labored breathing, rising | Stamina running low | `Player::stamina()` | suggested |
+| Gasp, then choking | Exhausted in deep water | `Player::is_exhausted()` | suggested |
+| Pant and slowed footsteps | Exhausted on land | `Player::is_exhausted()` | suggested |
+| Breath recovered: a long exhale | Exhaustion ends | `Player::is_exhausted()` | suggested |
+| Small chime | Swimming level gained | `Player::walk()` returning levels | suggested |
+
 ## River and water
 
 | Sound | When | Hook | Status |

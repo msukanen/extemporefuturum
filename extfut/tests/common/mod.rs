@@ -59,6 +59,8 @@ pub fn tour(map: &Map, label: &str) {
             .unwrap_or_else(|| panic!("{label}: no way"));
         for tile in way {
             // Loosely followed, so corners get cut and slid around.
+            // Swimming is not what this is about.
+            player.catch_breath();
             assert!(
                 steer(&mut player, map, tile, 0.4),
                 "{label}: stuck at {:?} making for {tile:?}",

@@ -116,6 +116,25 @@ Blows are plain: `Stats` alone decides them (`combat.rs`).
   (`OFFERS`) with no thought for what the player lacks; none is made for
   placed finds yet.
 
+## Stamina and swimming
+
+* Only water uses stamina up. Fighting, digging, running and carrying a load
+  cost nothing, and a heavy load or heavy armor does not make swimming harder.
+* Stamina comes back at a flat rate on dry or wet floor, and not at all in
+  water, shallows included. Eating or resting by choice does not help it.
+* Exhaustion (stamina ran out, and a quarter of it must be back) slows the
+  player everywhere, not only in water. Nothing else tires them.
+* Drowning is a flat loss while exhausted in deep water, ignoring armor. It
+  can kill. There is no air to hold, and nothing pulls anyone under.
+* Swimming improves by seconds spent in deep water (a quarter as fast wading),
+  with levels further apart as they climb. A river can be crossed without any
+  skill, but a long way along one in deep water kills a poor swimmer.
+* Nobody but the player swims better or worse: enemies and critters keep the
+  old flat slowdowns and never tire.
+* Items are not lost to water, and nothing is rubble-bridged yet.
+* Stamina grows with the level; swimming has no other stat behind it
+  (strength, say). Neither is saved.
+
 ## How much a flood warning reveals
 
 A pending river currently marks its **whole course**, even through solid rock

@@ -15,6 +15,14 @@ const STRIDE: f32 = 0.1;
 /// Extra room left when pushed out of something, against rounding errors.
 const SKIN: f32 = 0.0001;
 
+/// However slowed, a body keeps at least this share of its speed.
+const MOST_SLOWED: f32 = 0.05;
+
+/// The share of its speed ground allows to one who swims as most do.
+pub(crate) fn walking_pace(cover: Option<Cover>) -> f32 {
+    crate::swimming::pace(cover, 0, false)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Body {
     pub x: f32,
@@ -39,16 +47,10 @@ impl Body {
         tile_at(self.x, self.y)
     }
 
-    /// The share of its speed the ground underfoot allows.
-    ///
-    /// Placeholder figures: swimming skill and stamina are to have their say.
+    /// The share of its speed the ground underfoot allows, for those who do not
+    /// swim any better than most (see [crate::swimming] for those who do).
     pub fn pace(&self, map: &Map) -> f32 {
-        match map.cover(self.tile()) {
-            None => 1.0,
-            Some(Cover::Wet) => 0.8,
-            Some(Cover::Shallow) => 0.55,
-            Some(Cover::Deep) => 0.35,
-        }
+        walking_pace(map.cover(self.tile()))
     }
 
     /// Walks for `seconds` towards `dx`, `dy` at `speed` tiles per second on dry
@@ -56,6 +58,20 @@ impl Body {
     /// shortened to 1, so that diagonals are no faster; a shorter one walks
     /// slower.
     pub fn walk(&mut self, map: &Map, dx: f32, dy: f32, speed: f32, seconds: f32) {
+        self.walk_with(map, dx, dy, speed, seconds, walking_pace);
+    }
+
+    /// Like [Body::walk], but with `pace` saying what share of `speed` the cover
+    /// underfoot allows.
+    pub fn walk_with(
+        &mut self,
+        map: &Map,
+        dx: f32,
+        dy: f32,
+        speed: f32,
+        seconds: f32,
+        pace: impl Fn(Option<Cover>) -> f32,
+    ) {
         let length = dx.hypot(dy);
         if !length.is_finite() || length == 0.0 || !seconds.is_finite() || speed <= 0.0 {
             return;
@@ -63,7 +79,7 @@ impl Body {
         let (dx, dy) = (dx / length.max(1.0), dy / length.max(1.0));
         let mut left = seconds;
         while left > 0.0 {
-            let speed = speed * self.pace(map);
+            let speed = speed * pace(map.cover(self.tile())).max(MOST_SLOWED);
             let time = left.min(STRIDE / speed);
             self.shift(map, dx * speed * time, dy * speed * time);
             left -= time;

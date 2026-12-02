@@ -37,6 +37,7 @@ use crate::item::Slot;
 use crate::player::{Dug, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
+use crate::swimming::MAX_SWIMMING;
 use crate::trade::{News, TRADER_RADIUS, Visits};
 use crate::trade_window::{Order, Party, Pressed, Shelf, TradeWindow, money};
 
@@ -367,9 +368,12 @@ impl INode3D for MapView {
         let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
         // The level the player climbed to this frame, if they did.
         let mut climbed = None;
+        // How well the player swam and whether they were exhausted, before.
+        let mut swimming = None;
         if let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) {
             let delta = delta as f32;
             player.rest(delta);
+            swimming = Some((player.swimming(), player.is_exhausted()));
             let trader = self.visits.trader();
             self.horde.update_around(map, player, &mut self.flock, trader, heading, delta);
             let level = player.level();
@@ -381,6 +385,7 @@ impl INode3D for MapView {
             }
             pickups = self.ground.collect(map, player);
         }
+        self.show_exertion(swimming);
         self.keep_digging();
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
@@ -960,6 +965,46 @@ impl MapView {
     #[func]
     pub fn player_level(&self) -> i64 {
         self.player.as_ref().map_or(1, |player| i64::from(player.level()))
+    }
+
+    /// What covers the floor at tile `x`, `y`: `"deep"`, `"shallow"`, `"wet"`, or
+    /// nothing at all.
+    #[func]
+    pub fn cover_at(&self, x: i32, y: i32) -> GString {
+        let cover = self.map.as_ref().and_then(|map| map.cover(TilePos::new(x, y)));
+        match cover {
+            Some(Cover::Deep) => "deep",
+            Some(Cover::Shallow) => "shallow",
+            Some(Cover::Wet) => "wet",
+            None => "",
+        }
+        .into()
+    }
+
+    /// What the player has left of their stamina, rounded down.
+    #[func]
+    pub fn player_stamina(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| player.stamina() as i64)
+    }
+
+    /// Whether the player has run out of stamina and not yet got enough back.
+    #[func]
+    pub fn player_exhausted(&self) -> bool {
+        self.player.as_ref().is_some_and(Player::is_exhausted)
+    }
+
+    /// How well the player swims, from 0.
+    #[func]
+    pub fn player_swimming(&self) -> i64 {
+        self.player.as_ref().map_or(0, |player| i64::from(player.swimming()))
+    }
+
+    /// Makes the player swim as well as `level`, to see what it is like.
+    #[func]
+    pub fn set_swimming(&mut self, level: i64) {
+        if let Some(player) = self.player.as_mut() {
+            player.set_swimming(level.clamp(0, i64::from(MAX_SWIMMING)) as u32);
+        }
     }
 
     /// All the experience the player has gathered.
@@ -2029,8 +2074,10 @@ impl MapView {
                 "You are dead. Press Enter to start over.".to_string()
             };
             status.set_text(&format!(
-                "{}     {text}     Carrying {}     {}",
+                "{}     {text}     {}
+Carrying {}     {}",
                 standing(player),
+                fitness(player),
                 load(player),
                 money(player.coins())
             ));
@@ -2341,6 +2388,23 @@ impl MapView {
         }
     }
 
+    /// Tells of the player getting better at swimming, or worn out, since
+    /// `before` (how well they swam and whether they were exhausted).
+    fn show_exertion(&mut self, before: Option<(u32, bool)>) {
+        let (Some((was, was_tired)), Some(player)) = (before, self.player.as_ref()) else {
+            return;
+        };
+        let (now, tired, at) = (player.swimming(), player.is_exhausted(), player.position());
+        if now > was {
+            godot_print!("You swim better now (level {now}).");
+            self.float(at, &format!("Swimming {now}!"), Color::from_rgb(0.4, 0.9, 1.0), 96);
+        }
+        if tired && !was_tired {
+            godot_print!("You are exhausted.");
+            self.float(at, "exhausted", Color::from_rgb(1.0, 0.6, 0.2), 80);
+        }
+    }
+
     /// Sends a short text up from a spot on the floor.
     fn float(&mut self, at: (f32, f32), text: &str, color: Color, size: i32) {
         let mut label = Label3D::new_alloc();
@@ -2479,7 +2543,7 @@ impl MapView {
         status.set_v_grow_direction(GrowDirection::BEGIN);
         status.set_offset(Side::LEFT, 12.0);
         status.set_offset(Side::BOTTOM, -10.0);
-        // Just above that.
+        // Just above that: the status is two lines tall.
         let mut notice = Label::new_alloc();
         notice.add_theme_font_size_override("font_size", 20);
         notice.add_theme_constant_override("outline_size", 6);
@@ -2490,7 +2554,7 @@ impl MapView {
         notice.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
         notice.set_v_grow_direction(GrowDirection::BEGIN);
         notice.set_offset(Side::LEFT, 12.0);
-        notice.set_offset(Side::BOTTOM, -46.0);
+        notice.set_offset(Side::BOTTOM, -90.0);
         self.notice = Some(notice);
         self.base_mut().add_child(&layer);
         self.label = Some(label);
@@ -2600,6 +2664,17 @@ fn standing(player: &Player) -> String {
         None => format!("XP {} (top level)", experience.total()),
     };
     format!("Level {}   {towards}", experience.level())
+}
+
+/// The player's stamina, and how well they swim.
+fn fitness(player: &Player) -> String {
+    let tired = if player.is_exhausted() { " (exhausted)" } else { "" };
+    format!(
+        "Stamina {} / {}{tired}   Swim {}",
+        player.stamina().round(),
+        player.stamina_capacity(),
+        player.swimming()
+    )
 }
 
 /// What the player carries against what they can.

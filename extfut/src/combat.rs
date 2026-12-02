@@ -144,6 +144,11 @@ impl Fighter {
         self.stats.attack = self.stats.attack.saturating_add(attack);
     }
 
+    /// Takes off hit points that no armor stops, as from drowning.
+    pub fn wound(&mut self, damage: u32) {
+        self.hit_points = self.hit_points.saturating_sub(damage);
+    }
+
     /// Takes off hit points, less what armor stops (see [Fighter::taken]). True
     /// if that was the end of them.
     pub fn hurt(&mut self, damage: u32) -> bool {
