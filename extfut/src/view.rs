@@ -38,6 +38,7 @@ use crate::player::{Dug, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, U
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::swimming::MAX_SWIMMING;
+use crate::test_window::{Entry, Kind, TestWindow};
 use crate::trade::{News, TRADER_RADIUS, Visits};
 use crate::trade_window::{Order, Party, Pressed, Shelf, TradeWindow, money};
 
@@ -118,6 +119,167 @@ const PREVIEW_PROPS: u32 = 16;
 const PLINTH_HEIGHT: f32 = 0.06;
 const PROP_KINDS: [PropKind; 4] =
     [PropKind::Pillar, PropKind::Statue, PropKind::Boulder, PropKind::Shelf];
+
+/// One thing the window of test options lets one do: how it shows up there,
+/// how to find what it is set to, and how to set it.
+struct TestOption {
+    entry: Entry,
+    read: fn(&MapView) -> f64,
+    /// Gets the value as typed or stepped to, and holds it to the limits too.
+    write: fn(&mut MapView, f64),
+}
+
+/// The furthest a seed goes either way, being as far as a number field can tell
+/// one from the next.
+const MOST_SEED: i64 = 9_007_199_254_740_991;
+
+/// Everything there is to try out, in the order the window lists it.
+fn test_options() -> Vec<TestOption> {
+    type Read = fn(&MapView) -> f64;
+    type Write = fn(&mut MapView, f64);
+    fn number(
+        section: &'static str,
+        label: &'static str,
+        (min, max, step): (f64, f64, f64),
+        read: Read,
+        write: Write,
+    ) -> TestOption {
+        let kind = Kind::Number { min, max, step };
+        TestOption { entry: Entry { section, label, kind }, read, write }
+    }
+    fn switch(section: &'static str, label: &'static str, read: Read, write: Write) -> TestOption {
+        TestOption { entry: Entry { section, label, kind: Kind::Switch }, read, write }
+    }
+    fn action(label: &'static str, write: Write) -> TestOption {
+        let entry = Entry { section: "", label, kind: Kind::Action };
+        TestOption { entry, read: |_| 0.0, write }
+    }
+    vec![
+        number(
+            "Map",
+            "Seed",
+            (-MOST_SEED as f64, MOST_SEED as f64, 1.0),
+            |v| v.seed as f64,
+            |v, n| v.show_seed((n as i64).clamp(-MOST_SEED, MOST_SEED)),
+        ),
+        number(
+            "Map",
+            "Twist noise",
+            (0.0, f64::from(MAX_TWIST_NOISE), 10.0),
+            |v| f64::from(v.twist_noise),
+            |v, n| v.set_twist(n as i64, i64::from(v.twisting_percent)),
+        ),
+        number(
+            "Map",
+            "Twisting corridors, %",
+            (0.0, 100.0, 10.0),
+            |v| f64::from(v.twisting_percent),
+            |v, n| v.set_twist(i64::from(v.twist_noise), n as i64),
+        ),
+        number(
+            "Map",
+            "Wider pockets kept, %",
+            (0.0, 100.0, 10.0),
+            |v| f64::from(v.pocket_percent),
+            |v, n| v.set_pockets(n as i64),
+        ),
+        switch(
+            "Water and rock",
+            "River",
+            |v| f64::from(u8::from(v.river_percent > 0)),
+            |v, n| v.set_river(if n != 0.0 { 100 } else { 0 }, i64::from(v.river_width)),
+        ),
+        number(
+            "Water and rock",
+            "River width",
+            (1.0, f64::from(MAX_RIVER_WIDTH), 1.0),
+            |v| f64::from(v.river_width),
+            |v, n| v.set_river(i64::from(v.river_percent), n as i64),
+        ),
+        number(
+            "Water and rock",
+            "Collapses asked",
+            (0.0, f64::from(MAX_PREVIEW_COLLAPSES), 1.0),
+            |v| f64::from(v.collapse_count),
+            |v, n| v.set_collapses(n as i64, v.may_cut_off),
+        ),
+        switch(
+            "Water and rock",
+            "Collapses may cut off",
+            |v| f64::from(u8::from(v.may_cut_off)),
+            |v, n| v.set_collapses(i64::from(v.collapse_count), n != 0.0),
+        ),
+        number(
+            "Things about",
+            "Props",
+            (0.0, f64::from(MAX_PROPS), 4.0),
+            |v| f64::from(v.prop_count),
+            |v, n| v.set_props(n as i64),
+        ),
+        number(
+            "Things about",
+            "Enemies",
+            (0.0, f64::from(MAX_ENEMIES), 2.0),
+            |v| f64::from(v.enemy_count),
+            |v, n| v.set_enemies(n as i64),
+        ),
+        number(
+            "Things about",
+            "Critters",
+            (0.0, f64::from(MAX_CRITTERS), 2.0),
+            |v| f64::from(v.critter_count),
+            |v, n| v.set_critters(n as i64),
+        ),
+        number(
+            "Things about",
+            "Piles of loose items",
+            (0.0, f64::from(MAX_SCATTERED), 10.0),
+            |v| f64::from(v.item_count),
+            |v, n| v.set_loose_items(n as i64),
+        ),
+        number(
+            "You",
+            "Strength",
+            (1.0, f64::from(MAX_STRENGTH), 5.0),
+            |v| f64::from(v.player_strength),
+            |v, n| v.set_strength(n as i64),
+        ),
+        number(
+            "You",
+            "Swimming skill",
+            (0.0, f64::from(MAX_SWIMMING), 1.0),
+            |v| v.player_swimming() as f64,
+            |v, n| v.set_swimming(n as i64),
+        ),
+        number(
+            "You",
+            "See-through radius",
+            (0.0, f64::from(MAX_REVEAL_RADIUS), 0.5),
+            |v| f64::from(v.reveal_radius),
+            |v, n| v.set_reveal(n as f32),
+        ),
+        action("Next seed", |v, _| {
+            v.show_seed(v.seed.saturating_add(1).min(MOST_SEED));
+        }),
+        action("Previous seed", |v, _| {
+            v.show_seed(v.seed.saturating_sub(1).max(-MOST_SEED));
+        }),
+        action("Start over", |v, _| v.respawn()),
+        action("Call a trader", |v, _| {
+            v.summon_trader();
+        }),
+        action("Send the trader off", |v, _| {
+            v.dismiss_trader();
+        }),
+        action("Collapse near you, warned", |v, _| v.collapse_near_player(DEFAULT_WARNING_MS)),
+        action("Collapse near you, a trap", |v, _| v.collapse_near_player(0)),
+        action("River bursts in, warned", |v, _| {
+            v.threaten_river(i64::from(DEFAULT_FLOOD_WARNING_MS));
+        }),
+        action("Fit the whole map", |v, _| v.fit_view()),
+        action("Follow the player", |v, _| v.follow_player()),
+    ]
+}
 
 /// Shows one map and the player on it. One tile is one unit; map `x`/`y` run
 /// along world X/Z.
@@ -223,6 +385,9 @@ pub struct MapView {
     visits: Visits,
     trader_figure: Option<Gd<Node3D>>,
     trade_window: Option<TradeWindow>,
+    /// The window of test options, and what each of its entries reads and does.
+    test_window: Option<TestWindow>,
+    test_options: Vec<TestOption>,
     /// Word of a trader being about, shown at all times while one is.
     notice: Option<Gd<Label>>,
     /// A ring on the floor marking how far the player's blows land.
@@ -298,6 +463,8 @@ impl INode3D for MapView {
             visits: Visits::new(0),
             trader_figure: None,
             trade_window: None,
+            test_window: None,
+            test_options: test_options(),
             notice: None,
             reach_ring: None,
             attacking: false,
@@ -332,6 +499,7 @@ impl INode3D for MapView {
         self.add_inventory_panel();
         self.add_trader_figure();
         self.add_trade_window();
+        self.add_test_window();
         self.add_avatar();
         self.add_reach_ring();
         self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(figure_paint));
@@ -343,17 +511,21 @@ impl INode3D for MapView {
     }
 
     fn process(&mut self, delta: f64) {
+        self.apply_test_requests();
         let input = Input::singleton();
         let axis = |negative: bool, positive: bool| {
             f32::from(u8::from(positive)) - f32::from(u8::from(negative))
         };
+        // Keys typed into a number field are not for the game.
+        let typing = self.test_window.as_ref().is_some_and(TestWindow::is_typing);
+        let keys = |key: Key| !typing && input.is_key_pressed(key);
         // Walking goes by where the keys are, whatever the keyboard layout.
-        let walking = |key: Key| input.is_physical_key_pressed(key);
+        let walking = |key: Key| !typing && input.is_physical_key_pressed(key);
         let x = axis(walking(Key::A), walking(Key::D));
         let z = axis(walking(Key::W), walking(Key::S));
         let heading = (x, z);
-        let x = axis(input.is_key_pressed(Key::LEFT), input.is_key_pressed(Key::RIGHT));
-        let z = axis(input.is_key_pressed(Key::UP), input.is_key_pressed(Key::DOWN));
+        let x = axis(keys(Key::LEFT), keys(Key::RIGHT));
+        let z = axis(keys(Key::UP), keys(Key::DOWN));
         // The arrows have other work while the inventory or trading is open.
         let x = if self.trading() { 0.0 } else { x };
         let z = if self.choosing() || self.trading() { 0.0 } else { z };
@@ -455,50 +627,11 @@ impl INode3D for MapView {
                         Key::O => {
                             self.toggle_trade();
                         }
-                        Key::L => {
-                            self.summon_trader();
-                        }
-                        Key::KEY_9 => self.set_loose_items(i64::from(self.item_count) - 10),
-                        Key::KEY_0 => self.set_loose_items(i64::from(self.item_count) + 10),
-                        Key::SPACE => self.show_seed(self.seed.wrapping_add(1)),
-                        Key::BACKSPACE => self.show_seed(self.seed.wrapping_sub(1)),
                         Key::F => self.fit_view(),
                         Key::P => self.follow_player(),
-                        Key::KEY_1 => self.set_props(i64::from(self.prop_count) - 4),
-                        Key::KEY_2 => self.set_props(i64::from(self.prop_count) + 4),
-                        Key::KEY_3 => self.set_enemies(i64::from(self.enemy_count) - 2),
-                        Key::KEY_4 => self.set_enemies(i64::from(self.enemy_count) + 2),
-                        Key::KEY_5 => self.set_strength(i64::from(self.player_strength) - 5),
-                        Key::KEY_6 => self.set_strength(i64::from(self.player_strength) + 5),
-                        Key::KEY_7 => self.set_critters(i64::from(self.critter_count) - 2),
-                        Key::KEY_8 => self.set_critters(i64::from(self.critter_count) + 2),
-                        Key::J => self.set_reveal(self.reveal_radius - 0.5),
-                        Key::K => self.set_reveal(self.reveal_radius + 0.5),
+                        Key::F1 => self.toggle_test_window(),
                         Key::TAB => self.toggle_help(),
                         Key::ESCAPE => self.close_window(),
-                        Key::ENTER => self.respawn(),
-                        Key::Q => self.adjust_twist(-10, 0),
-                        Key::E => self.adjust_twist(10, 0),
-                        Key::Z => self.adjust_twist(0, -10),
-                        Key::C => self.adjust_twist(0, 10),
-                        Key::R => self.set_pockets(i64::from(self.pocket_percent) - 10),
-                        Key::T => self.set_pockets(i64::from(self.pocket_percent) + 10),
-                        Key::V => {
-                            let percent = if self.river_percent == 0 { 100 } else { 0 };
-                            self.set_river(percent, i64::from(self.river_width));
-                        }
-                        Key::N => self.adjust_river_width(-1),
-                        Key::M => self.adjust_river_width(1),
-                        Key::G => self.adjust_collapses(-1),
-                        Key::H => self.adjust_collapses(1),
-                        Key::B => {
-                            self.set_collapses(i64::from(self.collapse_count), !self.may_cut_off);
-                        }
-                        Key::X => self.collapse_at_pointer(DEFAULT_WARNING_MS),
-                        Key::Y => self.collapse_at_pointer(0),
-                        Key::U => {
-                            self.threaten_river(i64::from(DEFAULT_FLOOD_WARNING_MS));
-                        }
                         _ => {}
                     }
                 }
@@ -509,6 +642,10 @@ impl INode3D for MapView {
         if let Ok(button) = event.try_cast::<InputEventMouseButton>()
             && button.is_pressed()
         {
+            // A click on the world is a click away from any number being typed.
+            if let Some(window) = self.test_window.as_mut() {
+                window.stop_typing();
+            }
             match button.get_button_index() {
                 MouseButton::LEFT => {
                     let at = button.get_position();
@@ -1205,28 +1342,6 @@ impl MapView {
         }
     }
 
-    fn adjust_collapses(&mut self, change: i64) {
-        self.set_collapses(i64::from(self.collapse_count) + change, self.may_cut_off);
-    }
-
-    fn collapse_at_pointer(&mut self, warning_ms: u32) {
-        let Some(screen) = self
-            .base()
-            .get_viewport()
-            .map(|viewport| viewport.get_mouse_position())
-        else {
-            return;
-        };
-        let Some(camera) = self.camera.as_ref() else {
-            return;
-        };
-        let from = camera.project_ray_origin(screen);
-        let towards = camera.project_ray_normal(screen);
-        let ground = from - towards * (from.y / towards.y);
-        let (x, y) = (ground.x.round() as i32, ground.z.round() as i32);
-        self.threaten(x, y, i64::from(warning_ms));
-    }
-
     /// Advances whatever the map has pending and animates the warnings.
     fn pass_time(&mut self, delta: f64) {
         self.clock += delta;
@@ -1443,18 +1558,57 @@ impl MapView {
         RUBBLE_HEIGHT * share.clamp(0.25, 1.0)
     }
 
-    fn adjust_river_width(&mut self, change: i64) {
-        self.set_river(
-            i64::from(self.river_percent),
-            i64::from(self.river_width) + change,
-        );
+    /// Opens the window of test options, or shuts it.
+    fn toggle_test_window(&mut self) {
+        let Some(window) = self.test_window.as_mut() else {
+            return;
+        };
+        let open = !window.is_open();
+        window.set_open(open);
+        if open {
+            self.show_test_values();
+        }
     }
 
-    fn adjust_twist(&mut self, noise: i64, percent: i64) {
-        self.set_twist(
-            i64::from(self.twist_noise) + noise,
-            i64::from(self.twisting_percent) + percent,
-        );
+    /// Puts the current value of every test option on show.
+    fn show_test_values(&mut self) {
+        let values: Vec<f64> = self.test_options.iter().map(|option| (option.read)(self)).collect();
+        if let Some(window) = self.test_window.as_mut() {
+            for (index, value) in values.into_iter().enumerate() {
+                window.show_value(index, value);
+            }
+        }
+    }
+
+    /// Does what the window of test options has been asked to since last time,
+    /// then shows how things stand. The numbers have been held to their limits
+    /// by the window, and are by what they go through here as well.
+    fn apply_test_requests(&mut self) {
+        let Some(window) = self.test_window.as_mut().filter(|window| window.is_open()) else {
+            return;
+        };
+        let requests = window.take_requests();
+        for (index, value) in requests {
+            if let Some(write) = self.test_options.get(index).map(|option| option.write) {
+                write(self, value);
+            }
+        }
+        self.show_test_values();
+    }
+
+    /// Has a collapse threaten near the player, to fall after `warning_ms`.
+    fn collapse_near_player(&mut self, warning_ms: u32) {
+        let Some((x, y)) = self.player.as_ref().map(Player::position) else {
+            return;
+        };
+        self.threaten(x.round() as i32, y.round() as i32, i64::from(warning_ms));
+    }
+
+    fn add_test_window(&mut self) {
+        let entries: Vec<Entry> = self.test_options.iter().map(|option| option.entry).collect();
+        let window = TestWindow::new(&entries);
+        self.base_mut().add_child(window.layer());
+        self.test_window = Some(window);
     }
 
     /// Generates the map afresh and draws it. The player stays put if the spot
@@ -1552,43 +1706,21 @@ impl MapView {
         if let Some(label) = self.label.as_mut() {
             label.set_text(&format!(
                 "Seed {}   locations {}   corridors {}\n\
-                 Space / Backspace: next / previous seed\n\
                  WASD: walk   P: follow the player   Tab / Esc: hide help\n\
                  Arrows: pan   wheel: zoom   F: fit the whole map\n\
-                 J / K: see-through radius {}\n\
-                 1 / 2: props {}   3 / 4: enemies {}\n\
-                 5 / 6: your strength {}   7 / 8: critters {}\n\
+                 F1: test options (seed, river, enemies, strength, and more)\n\
                  Right mouse (hold): strike the nearest enemy or critter in range\n\
-                 Enter: start over   Walk onto things to pick them up\n\
-                 I: inventory (Enter equips)   9 / 0: piles of loose items {}\n\
-                 O (or click them): trade with a trader   L: call one over\n\
+                 Walk onto things to pick them up\n\
+                 I: inventory (Enter equips)\n\
+                 O (or click them): trade with a trader\n\
                  attack {}, {} blows a second, range {}\n\
-                 Q / E: twist noise {}   Z / C: twisting corridors {}%\n\
-                 R / T: wider pockets kept {}%\n\
-                 V: river {}   N / M: river width {}\n\
-                 G / H: collapses asked {}   B: may cut off: {}\n\
-                 Left click (hold): dig rubble within reach ({} tiles left)\n\
-                 X: collapse near pointer, with warning   Y: sprung trap\n\
-                 U: river bursts in, with warning",
+                 Left click (hold): dig rubble within reach ({} tiles left)",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
-                self.reveal_radius,
-                self.prop_count,
-                self.enemy_count,
-                self.player_strength,
-                self.critter_count,
-                self.item_count,
                 stats.attack,
                 stats.attack_speed,
                 stats.melee_range,
-                self.twist_noise,
-                self.twisting_percent,
-                self.pocket_percent,
-                if self.river_percent == 0 { "off" } else { "on" },
-                self.river_width,
-                self.collapse_count,
-                if self.may_cut_off { "yes" } else { "no" },
                 map.rubble_tiles().count(),
             ));
         }
@@ -1646,7 +1778,9 @@ impl MapView {
     /// the help, which lies beneath them. Never opens anything. Dialogs that call for an
     /// answer are not windows in this sense.
     fn close_window(&mut self) {
-        if self.trading() {
+        if self.test_window.as_ref().is_some_and(TestWindow::is_open) {
+            self.toggle_test_window();
+        } else if self.trading() {
             self.close_trade();
             self.place_figures();
         } else if self.inventory_open {

@@ -18,6 +18,7 @@ pub mod rng;
 pub mod stamina;
 pub mod strength;
 pub mod swimming;
+mod test_window;
 pub mod trade;
 mod trade_window;
 mod view;
