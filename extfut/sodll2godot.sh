@@ -8,6 +8,8 @@
 #       for Android
 #           NOTE: requires (currently) NDK 29 set up alongside cargo-ndk, and
 #           ANDROID_NDK_HOME exported e.g. in '~/.bashrc'.
+#    -e|--emulator
+#       for the Android emulator (x86_64), alongside or instead of '-a'
 #    -l|--linux
 #       for Linux/WSL, and
 #    -w|--windows |
@@ -19,9 +21,11 @@ set -e
 BIN_DIR="../godot/bin"
 TARGET_WIN="x86_64-pc-windows-gnu"
 TARGET_DROID="aarch64-linux-android"
+TARGET_EMU="x86_64-linux-android"
 B_LINUX=false
 B_WIN64=false
 DROID_AARCH64=false
+DROID_X86_64=false
 RELEASE=""
 MODE="debug"
 LIBNAM="extfut"
@@ -31,6 +35,10 @@ do
     case $arg in
         -w|--windows)
         B_WIN64=true
+        shift
+        ;;
+        -e|--emulator)
+        DROID_X86_64=true
         shift
         ;;
         -l|--linux)
@@ -49,8 +57,8 @@ do
     esac
 done
 
-if [[ "$B_LINUX" != true && "$B_WIN64" != true && "$DROID_AARCH64" != true ]]; then
-    echo "Nothing to do. Provide at least one of '-w', '-l' and/or '-a'."
+if [[ "$B_LINUX" != true && "$B_WIN64" != true && "$DROID_AARCH64" != true && "$DROID_X86_64" != true ]]; then
+    echo "Nothing to do. Provide at least one of '-w', '-l', '-a' and/or '-e'."
     exit 1
 fi
 
@@ -63,6 +71,7 @@ fi
 
 mkdir -p "$BIN_DIR"
 mkdir -p "$BIN_DIR/aarch64"
+mkdir -p "$BIN_DIR/x86_64"
 TARGET_DIR="$(cargo metadata --format-version=1|jq -r '.target_directory')"
 
 if [ "$B_LINUX" = true ]; then
@@ -91,6 +100,13 @@ if [ "$DROID_AARCH64" = true ]; then
     cargo ndk -t $TARGET_DROID build $RELEASE
     DROIDSO="$TARGET_DIR/$TARGET_DROID/$MODE/lib$LIBNAM.so"
     cp -f "$DROIDSO" "$BIN_DIR/aarch64/lib$LIBNAM.so"
+fi
+
+if [ "$DROID_X86_64" = true ]; then
+    echo "« Droid emulator (x86_64) »"
+    cargo ndk -t $TARGET_EMU build $RELEASE
+    EMUSO="$TARGET_DIR/$TARGET_EMU/$MODE/lib$LIBNAM.so"
+    cp -f "$EMUSO" "$BIN_DIR/x86_64/lib$LIBNAM.so"
 fi
 
 if [ "$cwd" = "|rusted|" ]; then

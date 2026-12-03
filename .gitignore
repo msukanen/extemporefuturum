@@ -10,3 +10,6 @@ debug
 *.apk
 *.dylib
 *.dynlib
+
+# Per-machine export setup (paths, keystores); kept out of the repo.
+export_presets.cfg
