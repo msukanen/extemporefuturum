@@ -151,3 +151,10 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 
 - Items show a picture of their category before the name (weapon, tool, armor, food, other), so lists do not rely on English words. For now they are emoji from the engine's fallback font; real icon art could replace them later, ideally one per kind and not only per category.
 - The category of an item follows from what it does (`ItemKind::category`), so new kinds get the right picture without being told.
+
+## Touch controls
+
+- Still missing on a touchscreen: buttons for the trade window's quantity keys, and the Android back gesture (it would quit the game; it should close a window like Esc).
+- The help text still names keyboard keys; on a touchscreen it should tell of the stick and buttons instead.
+- Worth a look on a real phone: button sizes and spacing, and whether the Vulkan (Mobile) renderer can be used there instead of the Compatibility one the emulator forces.
+- Two-finger pan to move the camera, and a free-floating stick (appearing where the thumb lands), were left out for now.

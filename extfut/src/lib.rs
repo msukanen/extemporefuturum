@@ -19,6 +19,8 @@ pub mod stamina;
 pub mod strength;
 pub mod swimming;
 mod test_window;
+mod touch;
+pub mod touch_pad;
 pub mod trade;
 mod trade_window;
 mod view;

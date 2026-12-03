@@ -10,8 +10,8 @@ use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
-    INode3D, Input, InputEvent, InputEventKey, InputEventMouse, InputEventMouseButton,
-    InputEventMouseMotion, Label,
+    DisplayServer, INode3D, Input, InputEvent, InputEventKey, InputEventMouse,
+    InputEventMouseButton, InputEventMouseMotion, Label, Os,
     Label3D, Material, Mesh, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
     ShaderMaterial,
     SphereMesh, StandardMaterial3D, StyleBoxFlat, TorusMesh, WorldEnvironment,
@@ -39,6 +39,8 @@ use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::swimming::MAX_SWIMMING;
 use crate::test_window::{Entry, Kind, TestWindow};
+use crate::touch::{Outcome, TouchControls};
+use crate::touch_pad::{Insets, Mode, Pad, Rect as PadRect};
 use crate::trade::{News, TRADER_RADIUS, Visits};
 use crate::trade_window::{Order, Party, Pressed, Shelf, TradeWindow, money};
 
@@ -110,6 +112,10 @@ const CRITTER_STREAM: u64 = 0x4352_4954_5445_0001;
 const LOOT_STREAM: u64 = 0x4c4f_4f54_0000_0001;
 /// Likewise for the visits of traders.
 const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
+/// How much room, along the top of a touchscreen, the two lines of status take,
+/// and then the line of word of a trader.
+const TOUCH_HUD_HEIGHT: f32 = 72.0;
+const TOUCH_NOTICE_HEIGHT: f32 = 34.0;
 /// A click this near a trader's middle, in tiles, is a click on them.
 const CLICK_ON: f32 = 0.8;
 const WALL_COLOR: (f32, f32, f32) = (0.34, 0.31, 0.30);
@@ -258,6 +264,19 @@ fn test_options() -> Vec<TestOption> {
             |v| f64::from(v.reveal_radius),
             |v, n| v.set_reveal(n as f32),
         ),
+        switch(
+            "You",
+            "Touch controls",
+            |v| f64::from(u8::from(v.touch.as_ref().is_some_and(TouchControls::is_enabled))),
+            |v, n| v.set_touch_controls(n != 0.0),
+        ),
+        number(
+            "You",
+            "Pretend camera at left, px",
+            (0.0, 400.0, 20.0),
+            |v| f64::from(v.pretend_notch),
+            |v, n| v.set_pretend_notch(n as f32),
+        ),
         action("Next seed", |v, _| {
             v.show_seed(v.seed.saturating_add(1).min(MOST_SEED));
         }),
@@ -388,6 +407,13 @@ pub struct MapView {
     /// The window of test options, and what each of its entries reads and does.
     test_window: Option<TestWindow>,
     test_options: Vec<TestOption>,
+    /// The on-screen controls for a touchscreen.
+    touch: Option<TouchControls>,
+    /// How much of the left edge to pretend a camera covers, in pixels, for
+    /// trying out what is done about one where there is none.
+    pretend_notch: f32,
+    /// What the text on screen was last put out for.
+    hud_made_for: Option<(bool, Insets)>,
     /// Word of a trader being about, shown at all times while one is.
     notice: Option<Gd<Label>>,
     /// A ring on the floor marking how far the player's blows land.
@@ -465,6 +491,9 @@ impl INode3D for MapView {
             trade_window: None,
             test_window: None,
             test_options: test_options(),
+            touch: None,
+            pretend_notch: 0.0,
+            hud_made_for: None,
             notice: None,
             reach_ring: None,
             attacking: false,
@@ -500,6 +529,7 @@ impl INode3D for MapView {
         self.add_trader_figure();
         self.add_trade_window();
         self.add_test_window();
+        self.add_touch();
         self.add_avatar();
         self.add_reach_ring();
         self.enemy_paint = Some([(0.55, 0.14, 0.12), (1.0, 0.16, 0.06)].map(figure_paint));
@@ -523,7 +553,11 @@ impl INode3D for MapView {
         let walking = |key: Key| !typing && input.is_physical_key_pressed(key);
         let x = axis(walking(Key::A), walking(Key::D));
         let z = axis(walking(Key::W), walking(Key::S));
-        let heading = (x, z);
+        self.arrange_touch();
+        // The stick adds to the keys, which is as good as nothing when only
+        // one of them is in use.
+        let (stick_x, stick_z) = self.touch.as_ref().map_or((0.0, 0.0), TouchControls::walk);
+        let heading = (x + stick_x, z + stick_z);
         let x = axis(keys(Key::LEFT), keys(Key::RIGHT));
         let z = axis(keys(Key::UP), keys(Key::DOWN));
         // The arrows have other work while the inventory or trading is open.
@@ -535,7 +569,12 @@ impl INode3D for MapView {
             self.focus += Vector3::new(x, 0.0, z) * (self.zoom * delta as f32);
         }
         self.pass_time(delta);
-        self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT);
+        self.attacking = input.is_mouse_button_pressed(MouseButton::RIGHT)
+            || self.touch.as_ref().is_some_and(TouchControls::attacking);
+        // Two fingers on the world are for pinching, not for digging.
+        if self.touch.as_ref().is_some_and(|touch| touch.fingers_on_world() >= 2) {
+            self.digging = false;
+        }
         // The others take part in the player's walking, being in the way of it.
         let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
         // The level the player climbed to this frame, if they did.
@@ -574,6 +613,9 @@ impl INode3D for MapView {
 
     /// The mouse over the trade window, which gets it before anything else.
     fn input(&mut self, event: Gd<InputEvent>) {
+        if self.touch_event(&event) {
+            return;
+        }
         if let Ok(mouse) = event.clone().try_cast::<InputEventMouse>() {
             self.pointer = mouse.get_position();
         }
@@ -614,26 +656,7 @@ impl INode3D for MapView {
         let event = match event.try_cast::<InputEventKey>() {
             Ok(key) => {
                 if key.is_pressed() && !key.is_echo() {
-                    if self.trade_key(key.get_keycode(), key.is_shift_pressed()) {
-                        return;
-                    }
-                    if self.choosing()
-                        && self.inventory_key(key.get_keycode(), key.is_shift_pressed())
-                    {
-                        return;
-                    }
-                    match key.get_keycode() {
-                        Key::I => self.toggle_inventory(),
-                        Key::O => {
-                            self.toggle_trade();
-                        }
-                        Key::F => self.fit_view(),
-                        Key::P => self.follow_player(),
-                        Key::F1 => self.toggle_test_window(),
-                        Key::TAB => self.toggle_help(),
-                        Key::ESCAPE => self.close_window(),
-                        _ => {}
-                    }
+                    self.press_key(key.get_keycode(), key.is_shift_pressed());
                 }
                 return;
             }
@@ -642,24 +665,199 @@ impl INode3D for MapView {
         if let Ok(button) = event.try_cast::<InputEventMouseButton>()
             && button.is_pressed()
         {
-            // A click on the world is a click away from any number being typed.
-            if let Some(window) = self.test_window.as_mut() {
-                window.stop_typing();
-            }
             match button.get_button_index() {
-                MouseButton::LEFT => {
-                    let at = button.get_position();
-                    if self.trader_under(at) {
-                        self.open_trade();
-                    } else {
-                        self.digging = true;
-                        self.dig_under(at, false);
-                    }
-                }
+                MouseButton::LEFT => self.click_world(button.get_position()),
                 MouseButton::WHEEL_UP => self.scale_zoom(1.0 / 1.15),
                 MouseButton::WHEEL_DOWN => self.scale_zoom(1.15),
                 _ => {}
             }
+        }
+    }
+}
+
+impl MapView {
+    /// Acts on a key going down, which is either a trade window's or the
+    /// inventory's to deal with, or else the game's own.
+    fn press_key(&mut self, key: Key, shift: bool) {
+        if self.trade_key(key, shift) {
+            return;
+        }
+        if self.choosing() && self.inventory_key(key, shift) {
+            return;
+        }
+        match key {
+            Key::I => self.toggle_inventory(),
+            Key::O => {
+                self.toggle_trade();
+            }
+            Key::F => self.fit_view(),
+            Key::P => self.follow_player(),
+            Key::F1 => self.toggle_test_window(),
+            Key::TAB => self.toggle_help(),
+            Key::ESCAPE => self.close_window(),
+            _ => {}
+        }
+    }
+
+    /// A click, or a finger, on the world: the trader if they are there, or
+    /// else rubble to dig, for as long as it is held.
+    fn click_world(&mut self, at: Vector2) {
+        // A click on the world is a click away from any number being typed.
+        if let Some(window) = self.test_window.as_mut() {
+            window.stop_typing();
+        }
+        if self.trader_under(at) {
+            self.open_trade();
+        } else {
+            self.digging = true;
+            self.dig_under(at, false);
+        }
+    }
+
+    /// Lets the on-screen controls have an event, if it is theirs. True if
+    /// they did, and nothing else should.
+    fn touch_event(&mut self, event: &Gd<InputEvent>) -> bool {
+        let Some(touch) = self.touch.as_mut() else {
+            return false;
+        };
+        let outcome = touch.event(event);
+        for pad in touch.take_commands() {
+            self.press_pad(pad);
+        }
+        let taken = match outcome {
+            Outcome::Ignored => false,
+            Outcome::Taken | Outcome::WorldRelease => true,
+            Outcome::WorldPress(at) => {
+                self.pointer = at;
+                self.click_world(at);
+                true
+            }
+            Outcome::WorldDrag(at) => {
+                self.pointer = at;
+                true
+            }
+            Outcome::Zoom(factor) => {
+                self.scale_zoom(1.0 / factor.max(0.1));
+                true
+            }
+        };
+        if taken && let Some(mut viewport) = self.base().get_viewport() {
+            viewport.set_input_as_handled();
+        }
+        taken
+    }
+
+    /// What a button on the touchscreen does, which is much what a key does.
+    fn press_pad(&mut self, pad: Pad) {
+        match pad {
+            Pad::Attack => {}
+            Pad::Pack => self.press_key(Key::I, false),
+            Pad::Trade => self.press_key(Key::O, false),
+            Pad::Follow => self.press_key(Key::P, false),
+            Pad::Fit => self.press_key(Key::F, false),
+            Pad::Help => self.press_key(Key::TAB, false),
+            Pad::Test => self.press_key(Key::F1, false),
+            Pad::Close => self.press_key(Key::ESCAPE, false),
+            Pad::Up => self.press_key(Key::UP, false),
+            Pad::Down => self.press_key(Key::DOWN, false),
+            Pad::Use => self.press_key(Key::ENTER, false),
+            Pad::Drop => self.press_key(Key::DELETE, false),
+            Pad::ZoomIn => self.scale_zoom(1.0 / 1.4),
+            Pad::ZoomOut => self.scale_zoom(1.4),
+        }
+    }
+
+    /// What the touchscreen has on show for what is going on.
+    fn touch_mode(&self) -> Mode {
+        if self.trading() || self.test_window.as_ref().is_some_and(TestWindow::is_open) {
+            Mode::Window
+        } else if self.inventory_open {
+            Mode::Pack
+        } else {
+            Mode::Play
+        }
+    }
+
+    /// The edges of the screen that are not to be used, such as where a camera
+    /// is, in the units the interface is drawn in.
+    fn unusable_edges(&self, canvas: Vector2) -> Insets {
+        if !Os::singleton().has_feature("mobile") {
+            return Insets { left: self.pretend_notch, ..Insets::default() };
+        }
+        let display = DisplayServer::singleton();
+        let safe = display.get_display_safe_area();
+        let window = display.window_get_size();
+        Insets::from_safe_area(
+            PadRect::new(safe.position.x as f32, safe.position.y as f32, safe.size.x as f32, safe.size.y as f32),
+            (window.x as f32, window.y as f32),
+            (canvas.x, canvas.y),
+        )
+    }
+
+    /// Keeps the on-screen controls, and the text along the edges, in the part
+    /// of the screen that can be used.
+    fn arrange_touch(&mut self) {
+        let canvas = self
+            .base()
+            .get_viewport()
+            .map_or(Vector2::new(1280.0, 720.0), |viewport| viewport.get_visible_rect().size);
+        let insets = self.unusable_edges(canvas);
+        let mode = self.touch_mode();
+        let touching = self.touch.as_ref().is_some_and(TouchControls::is_enabled);
+        if let Some(touch) = self.touch.as_mut() {
+            touch.arrange(canvas, insets, mode);
+        }
+        if self.hud_made_for == Some((touching, insets)) {
+            return;
+        }
+        self.hud_made_for = Some((touching, insets));
+        godot_print!("Screen {canvas}, edges left alone {insets:?}");
+        // With a touchscreen the bottom is for the thumbs, so the status, and
+        // the word of a trader beneath it, go along the top instead, and the
+        // help beneath them.
+        let left = 12.0 + insets.left;
+        if let Some(label) = self.label.as_mut() {
+            let down = if touching { TOUCH_HUD_HEIGHT + TOUCH_NOTICE_HEIGHT } else { 0.0 };
+            label.set_position(Vector2::new(left, 8.0 + insets.top + down));
+        }
+        if let Some(status) = self.status.as_mut() {
+            if touching {
+                status.set_anchors_and_offsets_preset(LayoutPreset::TOP_LEFT);
+                status.set_v_grow_direction(GrowDirection::END);
+                status.set_offset(Side::TOP, 8.0 + insets.top);
+            } else {
+                status.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
+                status.set_v_grow_direction(GrowDirection::BEGIN);
+                status.set_offset(Side::BOTTOM, -10.0 - insets.bottom);
+            }
+            status.set_offset(Side::LEFT, left);
+        }
+        if let Some(notice) = self.notice.as_mut() {
+            if touching {
+                notice.set_anchors_and_offsets_preset(LayoutPreset::TOP_LEFT);
+                notice.set_v_grow_direction(GrowDirection::END);
+                notice.set_offset(Side::TOP, 8.0 + insets.top + TOUCH_HUD_HEIGHT);
+            } else {
+                notice.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
+                notice.set_v_grow_direction(GrowDirection::BEGIN);
+                notice.set_offset(Side::BOTTOM, -90.0 - insets.bottom);
+            }
+            notice.set_offset(Side::LEFT, left);
+        }
+        if let Some(panel) = self.inventory_panel.as_mut() {
+            panel.set_offset(Side::RIGHT, -10.0 - insets.right);
+            panel.set_offset(Side::TOP, 8.0 + insets.top);
+        }
+    }
+
+    fn add_touch(&mut self) {
+        let on_a_phone = Os::singleton().has_feature("mobile");
+        let controls = TouchControls::new(on_a_phone);
+        self.base_mut().add_child(controls.layer());
+        self.touch = Some(controls);
+        // The keys the help tells of are no use there.
+        if on_a_phone && let Some(label) = self.label.as_mut() {
+            label.set_visible(false);
         }
     }
 }
@@ -678,6 +876,26 @@ impl MapView {
         } else {
             self.fit_view();
         }
+    }
+
+    /// Turns the on-screen controls for a touchscreen on or off. They start on
+    /// where there is a touchscreen to speak of, as on a phone.
+    #[func]
+    pub fn set_touch_controls(&mut self, on: bool) {
+        if let Some(touch) = self.touch.as_mut() {
+            touch.set_enabled(on);
+        }
+        self.hud_made_for = None;
+        self.arrange_touch();
+    }
+
+    /// Pretends the left edge of the screen is covered by a camera for this
+    /// many pixels, to see what is done about it. A phone's own report of what
+    /// is covered is used there instead.
+    #[func]
+    pub fn set_pretend_notch(&mut self, pixels: f32) {
+        self.pretend_notch = pixels.clamp(0.0, 400.0);
+        self.arrange_touch();
     }
 
     /// Changes how far around the player walls are cut away, clamped to
@@ -1544,7 +1762,12 @@ impl MapView {
         if !self.digging {
             return;
         }
-        let held = Input::singleton().is_mouse_button_pressed(MouseButton::LEFT);
+        let mouse = Input::singleton().is_mouse_button_pressed(MouseButton::LEFT);
+        // With a touchscreen, the first finger's mouse may be on the stick.
+        let held = match self.touch.as_ref().filter(|touch| touch.is_enabled()) {
+            Some(touch) => touch.digging_finger_down(mouse),
+            None => mouse,
+        };
         if !held || self.trading() {
             self.digging = false;
             return;
