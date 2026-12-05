@@ -598,6 +598,9 @@ fn material_name(stuff: Stuff) -> &'static str {
         Stuff::Wood => "wood",
         Stuff::Leather => "leather",
         Stuff::Meat => "meat",
+        Stuff::Silver => "silver",
+        Stuff::Gold => "gold",
+        Stuff::Gem => "gemstone",
     }
 }
 

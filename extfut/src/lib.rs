@@ -10,6 +10,7 @@ pub mod enemy;
 pub mod equipment;
 pub mod experience;
 pub mod ground;
+pub mod hoard;
 pub mod inventory;
 pub mod item;
 pub mod map;

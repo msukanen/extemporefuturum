@@ -7,6 +7,7 @@ use crate::body::{BODY_RADIUS, Body};
 use crate::combat::{Fighter, Stats};
 use crate::equipment::{Digger, Equipment};
 use crate::experience::Experience;
+use crate::hoard::{Hoards, Unearthing};
 use crate::inventory::{Inventory, Stack};
 use crate::item::{ItemKind, Slot};
 use crate::map::{Cover, Dig, Map, TilePos};
@@ -43,6 +44,10 @@ pub enum Used {
     NotHurt,
     /// Equipment, now in use. Whatever it replaced is back among the rest.
     Equipped { kind: &'static ItemKind, replaced: Option<&'static ItemKind> },
+    /// A map to something buried, which is read by whoever has the say over
+    /// what is buried, and used up then if there was anything to show. It is
+    /// still in the pack until then.
+    Chart { kind: &'static ItemKind },
     /// Nothing is to be done with it.
     Useless,
 }
@@ -56,7 +61,9 @@ pub enum Dug {
     Resting,
     /// The tile is beyond their reach.
     Far,
-    /// There is no rubble there.
+    /// Digging at ground rather than rubble, and what came of it.
+    Ground(Unearthing),
+    /// There is no rubble there, or nothing to dig at all.
     Nothing,
     /// The dead dig no more.
     Dead,
@@ -271,6 +278,31 @@ impl Player {
         map.dig(pos, digger.effort).map_or(Dug::Nothing, Dug::Bout)
     }
 
+    /// Digs at the ground on `pos`, where it is clear floor, in the hope of what
+    /// may be buried (see [Hoards]). Reach, rest and the pace of digging are as
+    /// for rubble. Ground already dug is not dug again, and costs no bout.
+    pub fn dig_ground(&mut self, map: &Map, hoards: &mut Hoards, pos: TilePos) -> Dug {
+        if !self.is_alive() {
+            return Dug::Dead;
+        }
+        let clear = map.is_passable(pos)
+            && map.rubble(pos).is_none()
+            && map.cover(pos).is_none()
+            && !map.has_prop(pos);
+        if !clear || hoards.is_searched(pos) {
+            return Dug::Nothing;
+        }
+        if !self.can_reach(pos) {
+            return Dug::Far;
+        }
+        if !self.can_dig() {
+            return Dug::Resting;
+        }
+        let digger = self.digger();
+        self.dig_wait += digger.interval;
+        Dug::Ground(hoards.dig(pos, digger.effort))
+    }
+
     /// Takes up to `count` items out of stack number `index`, for putting down
     /// (see [Ground::drop_from](crate::ground::Ground::drop_from)) or doing away
     /// with. The dead hold on to everything.
@@ -290,6 +322,9 @@ impl Player {
         }
         if kind.fitting().is_some() {
             return self.equip(index);
+        }
+        if kind.is_chart() {
+            return Some(Used::Chart { kind });
         }
         Some(if kind.heals() == 0 {
             Used::Useless

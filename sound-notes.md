@@ -143,7 +143,10 @@ yet.
 | Rummaging, buckles | Opening and closing the inventory | `MapView::toggle_inventory()` | built |
 | Clank, creak and jingle of a load | Walking heavily laden | `Inventory::grams()` against `Player::capacity()` | suggested |
 | Salvage and smelting | Crafting | `ItemKind::materials()` | planned |
-| Treasure map unfolding | Reading a map | - | suggested |
+| Treasure map unfolding | Reading a map | `Used::Chart`, `MapView::read_chart()` | built |
+| Spade in soft earth | A bout of digging at the ground | `Dug::Ground(Unearthing::Digging)` and `Barren` | built |
+| Hollow knock, a muffled clink | Digging where something is buried (could play a little before it comes up) | `Unearthing::Digging { left }` | suggested |
+| Coins and a bright chime | A hoard comes up | `Hoards::take_spoils()`, `MapView::unearthed()` | built |
 
 ## General thoughts
 

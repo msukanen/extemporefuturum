@@ -158,3 +158,12 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - The help text still names keyboard keys; on a touchscreen it should tell of the stick and buttons instead.
 - Worth a look on a real phone: button sizes and spacing, and whether the Vulkan (Mobile) renderer can be used there instead of the Compatibility one the emulator forces.
 - Two-finger pan to move the camera, and a free-floating stick (appearing where the thumb lands), were left out for now.
+
+## Treasure maps and hidden treasure
+
+- A hoard can only be found by digging the right tile, which in practice means a map. Something to put the player on the trail without one (a glint, a hollow sound when digging near, a clue on a prop or in a trader's talk) is open.
+- A map marks the nearest hoard not yet marked, as seen from the player. Maps that point to a particular hoard, far ones, or maps found in a hoard that lead to a bigger one would give more to follow. A map is used up only when it has something to show.
+- What a hoard holds comes from one short table (`TROVE` in `hoard.rs`) and is not scaled by how far into the map, or how far along, the player is.
+- Digging bare ground for nothing leaves a patch of dug earth and takes one bout; ground already dug costs nothing to skip. Digging does not tire the player.
+- Hoards lie on dry floor that can be walked to when the map is made. Rubble that falls on one later has to be cleared first, and a river that floods one keeps it out of reach.
+- The loose items scattered about are still random junk; placed finds in handmade locations are open (see "Inventory and loose items").

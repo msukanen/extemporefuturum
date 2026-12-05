@@ -12,7 +12,7 @@ use crate::inventory::Inventory;
 use crate::item::{
     BRASS_BUTTON, CRACKED_CAULDRON, DRIED_MEAT, IRON_HELM, IRON_SCRAP, ItemKind, LEATHER_CAP,
     LEATHER_JERKIN, LEATHER_STRAP, PICKAXE, PLANK, RAW_MEAT, RUSTY_KNIFE, SCRAP_BREASTPLATE,
-    SHOVEL, SPEAR, SPOON, WOODEN_CLUB, WORN_BOOTS,
+    SHOVEL, SPEAR, SPOON, TREASURE_MAP, WOODEN_CLUB, WORN_BOOTS,
 };
 use crate::map::{Cover, Map, Tile, TilePos};
 use crate::player::Player;
@@ -48,7 +48,7 @@ const ELBOW_ROOM: f32 = 1.0;
 
 /// What a trader may have along: the chance of it out of 100, and the least and
 /// most of it.
-const OFFERS: [(&ItemKind, u32, i32, i32); 18] = [
+const OFFERS: [(&ItemKind, u32, i32, i32); 19] = [
     (&SHOVEL, 15, 1, 1),
     (&PICKAXE, 10, 1, 1),
     (&RUSTY_KNIFE, 20, 1, 1),
@@ -67,6 +67,7 @@ const OFFERS: [(&ItemKind, u32, i32, i32); 18] = [
     (&PLANK, 25, 1, 3),
     (&IRON_SCRAP, 25, 1, 3),
     (&CRACKED_CAULDRON, 10, 1, 1),
+    (&TREASURE_MAP, 25, 1, 2),
 ];
 
 /// What a trader pays for one of a kind; nothing for what is of no interest.

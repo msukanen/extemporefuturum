@@ -25,9 +25,10 @@ use crate::combat::{Blow, Target};
 use crate::critter::{Flock, MAX_CRITTERS, Temper};
 use crate::cutaway::{self, Focus};
 use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
-use crate::ground::{Ground, MAX_SCATTERED, Pickup};
+use crate::ground::{Ground, MAX_SCATTERED, Pickup, Pile};
+use crate::hoard::{Hoards, MAX_HOARDS, Unearthing, direction_to};
 use crate::inventory::Stack;
-use crate::item::{ItemKind, Material as Stuff};
+use crate::item::{ItemKind, Material as Stuff, TREASURE_MAP};
 use crate::map::{
     CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
@@ -112,6 +113,10 @@ const CRITTER_STREAM: u64 = 0x4352_4954_5445_0001;
 const LOOT_STREAM: u64 = 0x4c4f_4f54_0000_0001;
 /// Likewise for the visits of traders.
 const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
+/// Likewise for what is buried.
+const HOARD_STREAM: u64 = 0x484f_4152_4400_0001;
+/// Hoards the preview buries to begin with.
+const PREVIEW_HOARDS: u32 = 3;
 /// How much room, along the top of a touchscreen, the two lines of status take,
 /// and then the line of word of a trader.
 const TOUCH_HUD_HEIGHT: f32 = 72.0;
@@ -244,6 +249,13 @@ fn test_options() -> Vec<TestOption> {
             |v, n| v.set_loose_items(n as i64),
         ),
         number(
+            "Things about",
+            "Hidden treasures",
+            (0.0, f64::from(MAX_HOARDS), 1.0),
+            |v| f64::from(v.hoard_count),
+            |v, n| v.set_hoards(n as i64),
+        ),
+        number(
             "You",
             "Strength",
             (1.0, f64::from(MAX_STRENGTH), 5.0),
@@ -294,6 +306,12 @@ fn test_options() -> Vec<TestOption> {
         action("Collapse near you, a trap", |v, _| v.collapse_near_player(0)),
         action("River bursts in, warned", |v, _| {
             v.threaten_river(i64::from(DEFAULT_FLOOD_WARNING_MS));
+        }),
+        action("Show where treasure lies", |v, _| {
+            v.show_all_treasure();
+        }),
+        action("Give me a treasure map", |v, _| {
+            v.give_treasure_map();
         }),
         action("Fit the whole map", |v, _| v.fit_view()),
         action("Follow the player", |v, _| v.follow_player()),
@@ -400,6 +418,11 @@ pub struct MapView {
     digging: bool,
     /// Where the pointer was last seen, in the view's own coordinates.
     pointer: Vector2,
+    /// What is buried on the map, and the marks on the ground that show it and
+    /// where digging has been.
+    hoards: Hoards,
+    hoard_count: u32,
+    hoard_marks: Vec<Gd<Node3D>>,
     /// The trader who now and then comes by.
     visits: Visits,
     trader_figure: Option<Gd<Node3D>>,
@@ -491,6 +514,9 @@ impl INode3D for MapView {
             trade_window: None,
             test_window: None,
             test_options: test_options(),
+            hoards: Hoards::default(),
+            hoard_count: PREVIEW_HOARDS,
+            hoard_marks: Vec::new(),
             touch: None,
             pretend_notch: 0.0,
             hud_made_for: None,
@@ -1105,6 +1131,34 @@ impl MapView {
         moved
     }
 
+    /// Changes how many hoards are buried, clamped to 0 to [MAX_HOARDS], and
+    /// buries them afresh.
+    #[func]
+    pub fn set_hoards(&mut self, count: i64) {
+        self.hoard_count = count.clamp(0, i64::from(MAX_HOARDS)) as u32;
+        self.bury_hoards();
+    }
+
+    /// Marks every hoard, as if the player had read maps to all of them. False
+    /// if they were all marked already.
+    #[func]
+    pub fn show_all_treasure(&mut self) -> bool {
+        let any = self.hoards.reveal_all() > 0;
+        self.sync_hoard_marks();
+        any
+    }
+
+    /// Puts a treasure map in the player's pack, if they can carry it.
+    #[func]
+    pub fn give_treasure_map(&mut self) -> bool {
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        let taken = player.pick_up(&TREASURE_MAP, 1) > 0;
+        self.place_figures();
+        taken
+    }
+
     /// Changes the piles of loose items asked for and scatters them afresh,
     /// doing away with whatever else lay about.
     #[func]
@@ -1112,6 +1166,20 @@ impl MapView {
         self.item_count = count.clamp(0, i64::from(MAX_SCATTERED)) as u32;
         self.scatter_items();
         self.draw(); // for the help text
+    }
+
+    /// Where hoards lie buried, in tiles, whether the player knows it or not.
+    #[func]
+    pub fn treasure_positions(&self) -> Array<Vector2i> {
+        self.hoards.hoards().iter().map(|hoard| Vector2i::new(hoard.pos().x, hoard.pos().y)).collect()
+    }
+
+    /// Has the player dig once at the ground of tile `x`, `y`. False if nothing
+    /// came of it: out of reach, still resting, rubble or water there, or the
+    /// ground dug already.
+    #[func]
+    pub fn dig_ground(&mut self, x: i32, y: i32) -> bool {
+        matches!(self.dig_ground_at(TilePos::new(x, y), false), Dug::Ground(_))
     }
 
     /// Where the piles of items lie, in tiles.
@@ -1186,6 +1254,10 @@ impl MapView {
                     godot_print!("The {} goes back in the pack.", old.name());
                 }
                 self.float(at, &kind.label(), Color::from_rgb(0.6, 0.85, 1.0), 64);
+            }
+            Used::Chart { .. } => {
+                self.read_chart(index, at);
+                return;
             }
             Used::NotHurt => self.float(at, "not hurt", plain, 64),
             Used::Useless => self.float(at, "no use for that", plain, 64),
@@ -1753,7 +1825,111 @@ impl MapView {
             });
         if let Some(pos) = hit {
             self.dig_at(pos, quiet);
+            return;
         }
+        // No rubble there: the ground, where the line of sight meets it.
+        let point = from + towards * (-from.y / towards.y);
+        self.dig_ground_at(TilePos::new(point.x.round() as i32, point.z.round() as i32), quiet);
+    }
+
+    /// Has the player dig the ground at `pos` for what may be buried, and shows
+    /// what came of it.
+    fn dig_ground_at(&mut self, pos: TilePos, quiet: bool) -> Dug {
+        let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) else {
+            return Dug::Nothing;
+        };
+        let dug = player.dig_ground(map, &mut self.hoards, pos);
+        let at = (pos.x as f32, pos.y as f32);
+        match dug {
+            Dug::Ground(Unearthing::Barren) => {
+                self.float(at, "nothing here", Color::from_rgb(0.75, 0.7, 0.65), 56);
+                self.sync_hoard_marks();
+            }
+            Dug::Ground(Unearthing::Digging { left }) => {
+                godot_print!("Something is buried here: {left} more to dig.");
+            }
+            Dug::Ground(Unearthing::Found) => self.unearthed(),
+            Dug::Far if !quiet => godot_print!("That ground is out of reach."),
+            _ => {}
+        }
+        dug
+    }
+
+    /// Takes in what came up out of the ground: the coins at once, and the
+    /// rest spread about on the floor to be picked up.
+    fn unearthed(&mut self) {
+        for spoils in self.hoards.take_spoils() {
+            let at = (spoils.at.x as f32, spoils.at.y as f32);
+            if let Some(player) = self.player.as_mut() {
+                player.earn(spoils.coins);
+            }
+            godot_print!("You unearth a hoard with {} coins in it.", spoils.coins);
+            self.float(at, "Treasure!", Color::from_rgb(1.0, 0.9, 0.35), 96);
+            self.float(
+                (at.0, at.1 + 0.5),
+                &format!("+{} coins", spoils.coins),
+                Color::from_rgb(1.0, 0.85, 0.3),
+                72,
+            );
+            for (n, &(kind, count)) in spoils.items.iter().enumerate() {
+                godot_print!("  {count} {}", kind.name());
+                let (sin, cos) = (n as f32 * 2.1).sin_cos();
+                self.ground.put(Pile::new(kind, count, (at.0 + cos * 0.3, at.1 + sin * 0.3)));
+            }
+        }
+        self.sync_items();
+        self.sync_hoard_marks();
+        self.place_figures();
+    }
+
+    /// Has the player read the treasure map in stack number `index`: it marks
+    /// where the nearest hoard lies, and is used up. One that has nothing more
+    /// to show is kept.
+    fn read_chart(&mut self, index: i64, at: (f32, f32)) {
+        let Some(pos) = self.hoards.reveal_nearest(at) else {
+            self.float(at, "nothing left to find", Color::from_rgb(0.85, 0.85, 0.85), 64);
+            return;
+        };
+        if let (Some(player), Ok(index)) = (self.player.as_mut(), usize::try_from(index)) {
+            player.remove_items(index, 1);
+        }
+        let (distance, way) = direction_to(at, pos);
+        godot_print!("The map marks a spot {distance} tiles to the {way}.");
+        self.float(
+            at,
+            &format!("X: {distance} tiles {way}"),
+            Color::from_rgb(0.95, 0.85, 0.5),
+            72,
+        );
+        self.sync_hoard_marks();
+        self.place_figures();
+    }
+
+    /// Buries the hoards afresh.
+    fn bury_hoards(&mut self) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        self.hoards = Hoards::bury(map, mix(self.seed as u64 ^ HOARD_STREAM), self.hoard_count);
+        self.sync_hoard_marks();
+    }
+
+    /// Makes the marks on the ground afresh: an X where the player knows a
+    /// hoard lies, and turned earth where they have dug.
+    fn sync_hoard_marks(&mut self) {
+        for mut mark in self.hoard_marks.drain(..) {
+            mark.queue_free();
+        }
+        let marks: Vec<Gd<Node3D>> = self
+            .hoards
+            .marks()
+            .map(x_mark)
+            .chain(self.hoards.searched().map(turned_earth))
+            .collect();
+        for mark in &marks {
+            self.base_mut().add_child(mark);
+        }
+        self.hoard_marks = marks;
     }
 
     /// Goes on digging at whatever rubble is under the pointer for as long as
@@ -1848,6 +2024,7 @@ impl MapView {
         self.spawn_enemies();
         self.spawn_critters();
         self.scatter_items();
+        self.bury_hoards();
         self.expect_visits();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
@@ -1937,7 +2114,8 @@ impl MapView {
                  I: inventory (Enter equips)\n\
                  O (or click them): trade with a trader\n\
                  attack {}, {} blows a second, range {}\n\
-                 Left click (hold): dig rubble within reach ({} tiles left)",
+                 Left click (hold): dig rubble within reach ({} tiles left), or the ground at an X\n\
+                 I, then Enter on a treasure map: read it",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
@@ -3053,6 +3231,11 @@ fn item_figure(kind: &ItemKind) -> (Gd<MeshInstance3D>, f32) {
         Some(Stuff::Brass) => (0.98, 0.62, 0.08),
         Some(Stuff::Wood) => (0.45, 0.26, 0.1),
         Some(Stuff::Leather) => (0.3, 0.12, 0.1),
+        Some(Stuff::Silver) => (0.82, 0.86, 0.94),
+        Some(Stuff::Gold) => (1.0, 0.82, 0.12),
+        Some(Stuff::Gem) => (0.9, 0.1, 0.35),
+        // A map is parchment.
+        None if kind.is_chart() => (0.93, 0.85, 0.6),
         None => (0.82, 0.82, 0.86),
     };
     let size = match stuff {
@@ -3083,6 +3266,40 @@ fn item_figure(kind: &ItemKind) -> (Gd<MeshInstance3D>, f32) {
 
 /// Paint for something that moves or lies about. Walls cut away from sight still
 /// cast their shadows, which these are not to take.
+/// A red X lying on the ground at `pos`, for where a map says something is
+/// buried.
+fn x_mark(pos: TilePos) -> Gd<Node3D> {
+    let mut paint = figure_paint((0.9, 0.12, 0.08));
+    paint.set_shading_mode(ShadingMode::UNSHADED);
+    let mut root = Node3D::new_alloc();
+    for degrees in [45.0, -45.0] {
+        let mut bar = BoxMesh::new_gd();
+        bar.set_size(Vector3::new(0.9, 0.05, 0.16));
+        let mut part = MeshInstance3D::new_alloc();
+        part.set_mesh(&bar.upcast::<Mesh>());
+        part.set_material_override(&paint.clone().upcast::<Material>());
+        part.set_rotation_degrees(Vector3::new(0.0, degrees, 0.0));
+        root.add_child(&part);
+    }
+    root.set_position(Vector3::new(pos.x as f32, 0.05, pos.y as f32));
+    root
+}
+
+/// A patch of dug earth at `pos`.
+fn turned_earth(pos: TilePos) -> Gd<Node3D> {
+    let mut disc = CylinderMesh::new_gd();
+    disc.set_top_radius(0.36);
+    disc.set_bottom_radius(0.36);
+    disc.set_height(0.04);
+    let mut part = MeshInstance3D::new_alloc();
+    part.set_mesh(&disc.upcast::<Mesh>());
+    part.set_material_override(&figure_paint((0.26, 0.17, 0.1)).upcast::<Material>());
+    let mut root = Node3D::new_alloc();
+    root.add_child(&part);
+    root.set_position(Vector3::new(pos.x as f32, 0.03, pos.y as f32));
+    root
+}
+
 fn figure_paint((r, g, b): (f32, f32, f32)) -> Gd<StandardMaterial3D> {
     let mut paint = StandardMaterial3D::new_gd();
     paint.set_albedo(Color::from_rgb(r, g, b));

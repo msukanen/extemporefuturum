@@ -16,6 +16,9 @@ pub enum Material {
     Wood,
     Leather,
     Meat,
+    Silver,
+    Gold,
+    Gem,
 }
 
 /// Where on the body, or in the hands, something is carried to be of use.
@@ -63,6 +66,8 @@ pub enum Category {
     Tool,
     Armor,
     Food,
+    /// Shows where something is hidden.
+    Map,
     /// Everything else: materials, trinkets and junk.
     Other,
 }
@@ -76,6 +81,7 @@ impl Category {
             Self::Tool => "\u{26cf}",
             Self::Armor => "\u{1f6e1}",
             Self::Food => "\u{1f356}",
+            Self::Map => "\u{1f5fa}",
             Self::Other => "\u{1f4e6}",
         }
     }
@@ -167,13 +173,36 @@ pub struct ItemKind {
     stacks: bool,
     heals: u32,
     fitting: Option<Fitting>,
+    /// Whether reading it shows where something lies buried.
+    chart: bool,
 }
 
 impl ItemKind {
     /// A kind of item that does not stack, which is what things such as armor
     /// call for. It weighs what its materials do.
     pub const fn new(name: &'static str, value: u32, materials: &'static [MaterialAmount]) -> Self {
-        Self { name, value, materials, bulk: 0, stacks: false, heals: 0, fitting: None }
+        Self {
+            name,
+            value,
+            materials,
+            bulk: 0,
+            stacks: false,
+            heals: 0,
+            fitting: None,
+            chart: false,
+        }
+    }
+
+    /// The same kind of item, a map to something buried: reading it shows where
+    /// (see [Hoards](crate::hoard::Hoards)), and uses it up.
+    pub const fn chart(mut self) -> Self {
+        self.chart = true;
+        self
+    }
+
+    /// Whether reading it shows where something lies buried.
+    pub const fn is_chart(&self) -> bool {
+        self.chart
     }
 
     /// The same kind of item, several of which can share a stack.
@@ -228,6 +257,7 @@ impl ItemKind {
             Some(Fitting::Weapon { .. }) => Category::Weapon,
             Some(Fitting::Digger { .. }) => Category::Tool,
             Some(Fitting::Armor { .. }) => Category::Armor,
+            None if self.chart => Category::Map,
             None if self.heals > 0 => Category::Food,
             None => Category::Other,
         }
@@ -314,6 +344,21 @@ pub const ODD_PEBBLE: ItemKind = ItemKind::new("odd pebble", 0, &[]).stacking().
 /// Junk too unwieldy to stack.
 pub const CRACKED_CAULDRON: ItemKind =
     ItemKind::new("cracked cauldron", 4, &[MaterialAmount::new(Material::Iron, 4_000)]);
+
+/// Marks, once read, a spot where something is buried on the map it is found
+/// on.
+pub const TREASURE_MAP: ItemKind =
+    ItemKind::new("treasure map", 12, &[]).stacking().with_bulk(20).chart();
+
+/// What is buried is worth more than what is lying about.
+pub const SILVER_GOBLET: ItemKind =
+    ItemKind::new("silver goblet", 30, &[MaterialAmount::new(Material::Silver, 300)]);
+
+pub const GOLD_RING: ItemKind =
+    ItemKind::new("gold ring", 45, &[MaterialAmount::new(Material::Gold, 20)]).stacking();
+
+pub const RUBY: ItemKind =
+    ItemKind::new("ruby", 70, &[MaterialAmount::new(Material::Gem, 10)]).stacking();
 
 /// Quick and short.
 pub const RUSTY_KNIFE: ItemKind =

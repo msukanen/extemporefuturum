@@ -4,7 +4,7 @@
 
 use crate::item::{
     BRASS_BUTTON, CRACKED_CAULDRON, IRON_SCRAP, ItemKind, LEATHER_CAP, LEATHER_STRAP, ODD_PEBBLE,
-    PLANK, SHOVEL, SPOON, WOODEN_CLUB, WORN_BOOTS,
+    PLANK, SHOVEL, SPOON, TREASURE_MAP, WOODEN_CLUB, WORN_BOOTS,
 };
 use crate::map::{Map, TilePos};
 use crate::player::{PLAYER_RADIUS, Player};
@@ -16,7 +16,7 @@ pub const PICK_REACH: f32 = PLAYER_RADIUS + 0.25;
 pub const MAX_SCATTERED: u32 = 200;
 
 /// What gets scattered about, and the most of it in one place.
-const LOOT: [(&ItemKind, i32); 11] = [
+const LOOT: [(&ItemKind, i32); 12] = [
     (&SHOVEL, 1),
     (&WOODEN_CLUB, 1),
     (&LEATHER_CAP, 1),
@@ -28,6 +28,7 @@ const LOOT: [(&ItemKind, i32); 11] = [
     (&BRASS_BUTTON, 8),
     (&ODD_PEBBLE, 4),
     (&CRACKED_CAULDRON, 1),
+    (&TREASURE_MAP, 1),
 ];
 /// Items of a kind put down this close together go in one pile.
 const TOGETHER: f32 = 0.3;
