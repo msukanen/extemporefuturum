@@ -1502,6 +1502,20 @@ impl MapView {
         tool.map_or("bare hands", ItemKind::name).into()
     }
 
+    /// Has the player equip the best thing they carry for the equipment place
+    /// numbered `slot` (see [Slot::ALL]). False if nothing carried fits.
+    #[func]
+    pub fn equip_best(&mut self, slot: i64) -> bool {
+        let Some(slot) = usize::try_from(slot).ok().and_then(|slot| Slot::ALL.get(slot)) else {
+            return false;
+        };
+        let Some(index) = self.player.as_ref().and_then(|p| p.best_for(*slot)) else {
+            return false;
+        };
+        self.use_item(index as i64);
+        true
+    }
+
     /// Has the player take off what is in the equipment place numbered `slot`
     /// (see [Slot::ALL]). False if there was nothing there.
     #[func]
@@ -2421,7 +2435,9 @@ impl MapView {
             }
             Key::ENTER => match (place, stack) {
                 (Some(place), _) => {
-                    self.unequip(place.index() as i64);
+                    if !self.unequip(place.index() as i64) {
+                        self.equip_best(place.index() as i64);
+                    }
                 }
                 (None, Some(stack)) => self.use_item(stack as i64),
                 _ => {}
@@ -2503,7 +2519,7 @@ impl MapView {
             lines.push(format!("    ... {below} more below"));
         }
         lines.push(String::new());
-        lines.push("Up / Down: choose   Enter: eat, equip, or take off".to_string());
+        lines.push("Up / Down: choose   Enter: eat, equip, or take off (on an empty place: wear the best)".to_string());
         lines.push("Delete: drop one   Shift + Delete: drop the stack".to_string());
         panel.set_text(&lines.join("\n"));
     }
@@ -3264,10 +3280,8 @@ fn item_figure(kind: &ItemKind) -> (Gd<MeshInstance3D>, f32) {
     (figure, height / 2.0)
 }
 
-/// Paint for something that moves or lies about. Walls cut away from sight still
-/// cast their shadows, which these are not to take.
 /// A red X lying on the ground at `pos`, for where a map says something is
-/// buried.
+/// buried, with a pin standing over it that shows through walls and rubble.
 fn x_mark(pos: TilePos) -> Gd<Node3D> {
     let mut paint = figure_paint((0.9, 0.12, 0.08));
     paint.set_shading_mode(ShadingMode::UNSHADED);
@@ -3281,9 +3295,35 @@ fn x_mark(pos: TilePos) -> Gd<Node3D> {
         part.set_rotation_degrees(Vector3::new(0.0, degrees, 0.0));
         root.add_child(&part);
     }
+    // The pin: a stem and a round head, drawn over whatever is in front.
+    let mut pin_paint = figure_paint((1.0, 0.2, 0.1));
+    pin_paint.set_shading_mode(ShadingMode::UNSHADED);
+    pin_paint.set_flag(Flags::DISABLE_DEPTH_TEST, true);
+    pin_paint.set_render_priority(20);
+    let mut stem = CylinderMesh::new_gd();
+    stem.set_top_radius(0.035);
+    stem.set_bottom_radius(0.035);
+    stem.set_height(PIN_HEIGHT);
+    let mut stem_part = MeshInstance3D::new_alloc();
+    stem_part.set_mesh(&stem.upcast::<Mesh>());
+    stem_part.set_material_override(&pin_paint.clone().upcast::<Material>());
+    stem_part.set_position(Vector3::new(0.0, PIN_HEIGHT / 2.0, 0.0));
+    root.add_child(&stem_part);
+    let mut head = SphereMesh::new_gd();
+    head.set_radius(PIN_HEAD);
+    head.set_height(PIN_HEAD * 2.0);
+    let mut head_part = MeshInstance3D::new_alloc();
+    head_part.set_mesh(&head.upcast::<Mesh>());
+    head_part.set_material_override(&pin_paint.upcast::<Material>());
+    head_part.set_position(Vector3::new(0.0, PIN_HEIGHT + PIN_HEAD, 0.0));
+    root.add_child(&head_part);
     root.set_position(Vector3::new(pos.x as f32, 0.05, pos.y as f32));
     root
 }
+
+/// How tall the pin over a marked hoard stands, and how big its head is.
+const PIN_HEIGHT: f32 = 1.5;
+const PIN_HEAD: f32 = 0.2;
 
 /// A patch of dug earth at `pos`.
 fn turned_earth(pos: TilePos) -> Gd<Node3D> {
@@ -3300,6 +3340,8 @@ fn turned_earth(pos: TilePos) -> Gd<Node3D> {
     root
 }
 
+/// Paint for something that moves or lies about. Walls cut away from sight still
+/// cast their shadows, which these are not to take.
 fn figure_paint((r, g, b): (f32, f32, f32)) -> Gd<StandardMaterial3D> {
     let mut paint = StandardMaterial3D::new_gd();
     paint.set_albedo(Color::from_rgb(r, g, b));

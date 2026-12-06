@@ -224,6 +224,23 @@ impl Player {
         Some(Used::Equipped { kind, replaced })
     }
 
+    /// The number of the stack holding the best of what they carry that fits
+    /// `slot`, if any does.
+    pub fn best_for(&self, slot: Slot) -> Option<usize> {
+        let stacks = self.inventory.stacks();
+        let mut best: Option<(usize, f32)> = None;
+        for (index, stack) in stacks.iter().enumerate() {
+            let Some(fitting) = stack.kind().fitting().filter(|f| f.slot() == slot) else {
+                continue;
+            };
+            let worth = fitting.worth();
+            if best.is_none_or(|(_, top)| worth > top) {
+                best = Some((index, worth));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
     /// Takes what is in `slot` off and puts it with the rest of what they carry.
     /// Returns it, or `None` if there was nothing there or they are dead.
     pub fn unequip(&mut self, slot: Slot) -> Option<&'static ItemKind> {

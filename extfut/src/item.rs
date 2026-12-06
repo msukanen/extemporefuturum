@@ -123,6 +123,16 @@ impl Fitting {
         }
     }
 
+    /// A rough measure of how good it is at its job, for picking the better of
+    /// two that fit the same place. Only comparable within one [Slot].
+    pub fn worth(&self) -> f32 {
+        match *self {
+            Self::Weapon { attack, speed, reach } => attack as f32 * speed + reach * 0.01,
+            Self::Digger { effort, interval } => effort as f32 / interval.max(0.01) + effort as f32 * 0.01,
+            Self::Armor { protection, .. } => protection as f32,
+        }
+    }
+
     /// What it does, in a few words.
     pub fn describe(&self) -> String {
         match *self {

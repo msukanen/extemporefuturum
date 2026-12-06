@@ -449,3 +449,25 @@ fn items_fall_into_categories_with_their_own_pictures() {
     assert_eq!(Slot::Head.category(), Category::Armor);
     assert_eq!(Slot::Tool.category(), Category::Tool);
 }
+
+#[test]
+fn the_best_for_a_place_is_found_among_what_is_carried() {
+    let mut player = Player::at(TilePos::new(0, 0));
+    assert_eq!(player.best_for(Slot::Weapon), None);
+    let knife = bag(&mut player, &RUSTY_KNIFE);
+    bag(&mut player, &SPOON);
+    assert_eq!(player.best_for(Slot::Weapon), Some(knife));
+    assert_eq!(player.best_for(Slot::Head), None);
+    bag(&mut player, &SPEAR);
+    bag(&mut player, &WOODEN_CLUB);
+    let best = player.best_for(Slot::Weapon).unwrap();
+    assert_eq!(player.inventory().stacks()[best].kind().name(), "spear");
+    bag(&mut player, &SHOVEL);
+    bag(&mut player, &PICKAXE);
+    let tool = player.best_for(Slot::Tool).unwrap();
+    assert_eq!(player.inventory().stacks()[tool].kind().name(), "pickaxe");
+    bag(&mut player, &LEATHER_CAP);
+    bag(&mut player, &IRON_HELM);
+    let head = player.best_for(Slot::Head).unwrap();
+    assert_eq!(player.inventory().stacks()[head].kind().name(), "iron helm");
+}
