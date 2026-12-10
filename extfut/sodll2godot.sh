@@ -18,6 +18,14 @@
 #    -r|--release
 #
 set -e
+
+# cargo-ndk looks for the NDK before cargo reads .cargo/config.toml, so the
+# [env] entry there never reaches it. Take it from there if the shell has none.
+if [ -z "$ANDROID_NDK_HOME" ]; then
+    CARGO_CONFIG="$(dirname "${BASH_SOURCE[0]}")/../.cargo/config.toml"
+    ANDROID_NDK_HOME="$(sed -n 's/^[[:space:]]*ANDROID_NDK_HOME[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$CARGO_CONFIG" 2>/dev/null | head -1)"
+    export ANDROID_NDK_HOME
+fi
 BIN_DIR="../godot/bin"
 TARGET_WIN="x86_64-pc-windows-gnu"
 TARGET_DROID="aarch64-linux-android"
