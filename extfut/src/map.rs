@@ -64,13 +64,13 @@ impl TilePos {
 
 /// A floor tile of the base map. Anywhere without one is solid or empty, unless
 /// a river has cut through it (see [Cover]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tile {
     Room,
     Corridor,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     pub shape: Shape,
     pub center: TilePos,
@@ -102,14 +102,14 @@ impl Location {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CorridorStyle {
     Straight,
     Twisting,
 }
 
 /// A corridor between two locations, given as indices into [Map::locations].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Link {
     pub from: usize,
     pub to: usize,
@@ -183,7 +183,7 @@ impl Default for MapParams {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     locations: Vec<Location>,
     links: Vec<Link>,
@@ -770,4 +770,22 @@ fn noise(seed: u64, pos: TilePos, amplitude: u32) -> u32 {
     let key = (u64::from(patch_x) << 32) | u64::from(patch_y);
     let fraction = (mix(seed ^ mix(key)) % 1024) as u32;
     fraction * amplitude / 1024
+}
+
+// In a save a position is written "x,y", which also lets it be the key of a
+// JSON object.
+impl serde::Serialize for TilePos {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{},{}", self.x, self.y))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TilePos {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        let parsed = text
+            .split_once(',')
+            .and_then(|(x, y)| Some(Self::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
+        parsed.ok_or_else(|| serde::de::Error::custom(format!("not a tile position: {text:?}")))
+    }
 }

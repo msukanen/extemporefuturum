@@ -3,7 +3,7 @@
 //! The algorithm (SplitMix64) lives here so that a seed keeps producing the
 //! same places regardless of dependency updates.
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Rng {
     state: u64,
 }

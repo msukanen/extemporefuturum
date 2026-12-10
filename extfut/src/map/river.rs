@@ -26,7 +26,7 @@ const MEANDER_REACH: i32 = 9;
 const ROUGHNESS: u32 = 80;
 
 /// Something lying over a tile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cover {
     /// Water to swim through. Walkable even where the base map has rock.
     Deep,
@@ -42,7 +42,7 @@ impl Cover {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RiverParams {
     /// Chance, out of 100, that a generated map has a river.
     pub chance_percent: u32,
@@ -61,7 +61,7 @@ impl Default for RiverParams {
 }
 
 /// A river that has given warning but not yet broken in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RiverThreat {
     pub(super) seed: u64,
     pub(super) params: RiverParams,

@@ -65,7 +65,7 @@ const SPACING: u32 = 3;
 /// How far one squeezed between two others moves aside at a time.
 const SLIP: f32 = 0.05;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Temper {
     Pottering,
     /// Edging away.
@@ -76,7 +76,7 @@ pub enum Temper {
     Winded,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Critter {
     body: Body,
     fighter: Fighter,
@@ -283,7 +283,7 @@ impl Critter {
 }
 
 /// All the critters on a map.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Flock {
     critters: Vec<Critter>,
     /// What the killed have left, not yet taken away.

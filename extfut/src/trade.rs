@@ -110,7 +110,7 @@ pub enum NoDeal {
     PlayerLoaded,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Trader {
     pub(crate) body: Body,
     stock: Inventory,
@@ -317,7 +317,7 @@ pub enum News {
 }
 
 /// The visits traders pay to a map: one now and then, for a while.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Visits {
     trader: Option<Trader>,
     rng: Rng,

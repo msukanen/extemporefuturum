@@ -27,7 +27,7 @@ pub const DROWNING: f32 = 2.0;
 pub const EXHAUSTED_PACE: f32 = 0.6;
 
 /// How well somebody swims.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Swimming {
     practice: f32,
 }

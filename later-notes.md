@@ -157,6 +157,7 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Still missing on a touchscreen: buttons for the trade window's quantity keys, and the Android back gesture (it would quit the game; it should close a window like Esc).
 - The help text still names keyboard keys; on a touchscreen it should tell of the stick and buttons instead.
 - Worth a look on a real phone: button sizes and spacing, and whether the Vulkan (Mobile) renderer can be used there instead of the Compatibility one the emulator forces.
+- Tried on a real phone (2026-12-07): works, but the controls need quite a bit of tuning. Left until there is more content to play with.
 - Two-finger pan to move the camera, and a free-floating stick (appearing where the thumb lands), were left out for now.
 
 ## Treasure maps and hidden treasure
@@ -167,3 +168,11 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Digging bare ground for nothing leaves a patch of dug earth and takes one bout; ground already dug costs nothing to skip. Digging does not tire the player.
 - Hoards lie on dry floor that can be walked to when the map is made. Rubble that falls on one later has to be cleared first, and a river that floods one keeps it out of reach.
 - The loose items scattered about are still random junk; placed finds in handmade locations are open (see "Inventory and loose items").
+
+## Saving and loading
+
+- Built: one JSON file per run in `user://saves/run-N.json`, written over on every save (on closing the window, when Android puts the game aside or the back gesture is used, and every 60 seconds). At the start, saved runs are offered; closing the window or "Start a new run" goes on with a fresh one.
+- Death ends a run and deletes its save, in keeping with there being no going back. Change `forget_run` in view.rs if dead runs should be kept (to look back on, or for a graveyard list).
+- A new run still uses the seed set in the test options (1 by default), so every new run has the same map. A real game would pick a fresh seed for each.
+- Items are saved by name: renaming an item kind breaks saves that hold it. Old saves of another `SAVE_VERSION` are listed but cannot be taken up; there is no migration.
+- Not yet: a "save and quit" button or menu, a way to delete a run by hand, and the test window's changes (seed, counts) are saved along with the run like anything else.

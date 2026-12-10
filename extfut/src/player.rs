@@ -69,7 +69,7 @@ pub enum Dug {
     Dead,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Player {
     pub(crate) body: Body,
     pub(crate) fighter: Fighter,

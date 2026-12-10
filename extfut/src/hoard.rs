@@ -51,7 +51,7 @@ pub enum Unearthing {
 }
 
 /// What a hoard held.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spoils {
     /// Where it lay.
     pub at: TilePos,
@@ -60,7 +60,7 @@ pub struct Spoils {
 }
 
 /// One buried cache.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Hoard {
     pos: TilePos,
     /// Effort still to go before it is out.
@@ -87,7 +87,7 @@ impl Hoard {
 }
 
 /// All that is buried on a map, and where has been dug already.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hoards {
     hoards: Vec<Hoard>,
     /// Places dug, with nothing to show for it, or with a hoard taken.

@@ -1,6 +1,7 @@
 //! Godot node that draws a generated [Map] with a [Player] roaming it.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use godot::classes::base_material_3d::{BillboardMode, Flags, ShadingMode, Transparency};
 use godot::classes::camera_3d::ProjectionType;
@@ -8,10 +9,11 @@ use godot::classes::control::{GrowDirection, LayoutPreset};
 use godot::classes::environment::{AmbientSource, BgMode};
 use godot::classes::label_3d::DrawFlags;
 use godot::classes::multi_mesh::TransformFormat;
+use godot::classes::notify::Node3DNotification;
 use godot::classes::{
     BoxMesh, Camera3D, CanvasLayer, CapsuleMesh, CylinderMesh, DirectionalLight3D, Environment,
     DisplayServer, INode3D, Input, InputEvent, InputEventKey, InputEventMouse,
-    InputEventMouseButton, InputEventMouseMotion, Label, Os,
+    InputEventMouseButton, InputEventMouseMotion, Label, Os, ProjectSettings,
     Label3D, Material, Mesh, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, PrimitiveMesh, QuadMesh,
     ShaderMaterial,
     SphereMesh, StandardMaterial3D, StyleBoxFlat, TorusMesh, WorldEnvironment,
@@ -35,6 +37,8 @@ use crate::map::{
     RiverParams, Tile, TilePos,
 };
 use crate::item::Slot;
+use crate::load_window::{Choice, LoadWindow, Offer};
+use crate::save::{self, SaveGame};
 use crate::player::{Dug, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
@@ -117,6 +121,11 @@ const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
 const HOARD_STREAM: u64 = 0x484f_4152_4400_0001;
 /// Hoards the preview buries to begin with.
 const PREVIEW_HOARDS: u32 = 3;
+/// Where runs are saved, unless told otherwise.
+const SAVE_DIR: &str = "user://saves";
+/// Seconds between saves while playing, so that little is lost if the game
+/// is cut short rather than closed.
+const AUTOSAVE_SECONDS: f64 = 60.0;
 /// How much room, along the top of a touchscreen, the two lines of status take,
 /// and then the line of word of a trader.
 const TOUCH_HUD_HEIGHT: f32 = 72.0;
@@ -380,6 +389,22 @@ pub struct MapView {
     /// How many piles of loose items to try for.
     #[export]
     item_count: u32,
+    /// Whether the run is saved, and earlier ones offered at the start. Off
+    /// for trying things out without touching the player's saves; it must be
+    /// set before the view enters the tree.
+    #[export]
+    saving: bool,
+    /// The folder saves go in, as a Godot path.
+    #[export]
+    save_folder: GString,
+    /// The file this run is saved to, once it has been saved or was loaded.
+    save_path: Option<PathBuf>,
+    /// The runs offered at the start, in the order shown, and the window
+    /// offering them.
+    saved_runs: Vec<PathBuf>,
+    load_window: Option<LoadWindow>,
+    /// Seconds since the run was last saved.
+    since_save: f64,
 
     /// The map on screen, including any digging done to it.
     map: Option<Map>,
@@ -502,6 +527,12 @@ impl INode3D for MapView {
             critter_figures: Vec::new(),
             critter_paint: None,
             item_count: PREVIEW_ITEMS,
+            saving: true,
+            save_folder: SAVE_DIR.into(),
+            save_path: None,
+            saved_runs: Vec::new(),
+            load_window: None,
+            since_save: 0.0,
             ground: Ground::default(),
             item_figures: Vec::new(),
             inventory_panel: None,
@@ -564,9 +595,28 @@ impl INode3D for MapView {
         );
         self.add_cutaways();
         self.show_seed(self.seed);
+        self.offer_runs();
+    }
+
+    fn on_notification(&mut self, what: Node3DNotification) {
+        // Closing the window, or a phone putting the game aside, which may
+        // be the last it hears before being stopped.
+        if matches!(
+            what,
+            Node3DNotification::WM_CLOSE_REQUEST
+                | Node3DNotification::WM_GO_BACK_REQUEST
+                | Node3DNotification::APPLICATION_PAUSED
+        ) {
+            self.save_run();
+        }
     }
 
     fn process(&mut self, delta: f64) {
+        // Nothing goes on until it is settled which run this is.
+        if self.load_window.is_some() {
+            self.pick_run();
+            return;
+        }
         self.apply_test_requests();
         let input = Input::singleton();
         let axis = |negative: bool, positive: bool| {
@@ -635,10 +685,15 @@ impl INode3D for MapView {
         self.pass_trading(delta as f32);
         self.place_figures();
         self.place_camera();
+        self.keep_saving(delta);
     }
 
     /// The mouse over the trade window, which gets it before anything else.
     fn input(&mut self, event: Gd<InputEvent>) {
+        // The window of saved runs takes what it is given as any window does.
+        if self.load_window.is_some() {
+            return;
+        }
         if self.touch_event(&event) {
             return;
         }
@@ -705,6 +760,14 @@ impl MapView {
     /// Acts on a key going down, which is either a trade window's or the
     /// inventory's to deal with, or else the game's own.
     fn press_key(&mut self, key: Key, shift: bool) {
+        if let Some(window) = self.load_window.as_mut() {
+            // Closing the window starts a new run.
+            if key == Key::ESCAPE {
+                window.close();
+                self.choose_run(Choice::New);
+            }
+            return;
+        }
         if self.trade_key(key, shift) {
             return;
         }
@@ -1516,6 +1579,34 @@ impl MapView {
         true
     }
 
+    /// Saves the run now. False if it was not, as when saving is off.
+    #[func]
+    pub fn save_now(&mut self) -> bool {
+        self.save_run()
+    }
+
+    /// The file the run is saved to, or an empty text if none yet.
+    #[func]
+    pub fn save_file(&self) -> GString {
+        GString::from(&self.save_path.as_ref().map_or(String::new(), |path| path.display().to_string()))
+    }
+
+    /// How many saved runs the window at the start offers, while it is up.
+    #[func]
+    pub fn runs_offered(&self) -> i64 {
+        if self.load_window.is_some() { self.saved_runs.len() as i64 } else { -1 }
+    }
+
+    /// Picks from the window at the start: the run numbered `index` in the
+    /// order shown, or a new run if `index` is below zero.
+    #[func]
+    pub fn pick_saved_run(&mut self, index: i64) {
+        if self.load_window.is_some() {
+            let choice = usize::try_from(index).map_or(Choice::New, Choice::Load);
+            self.choose_run(choice);
+        }
+    }
+
     /// Has the player take off what is in the equipment place numbered `slot`
     /// (see [Slot::ALL]). False if there was nothing there.
     #[func]
@@ -2257,6 +2348,165 @@ impl MapView {
     }
 
     /// Has traders start their visits afresh.
+    /// Shows the window of saved runs, if saving is on and there are any.
+    fn offer_runs(&mut self) {
+        if !self.saving {
+            return;
+        }
+        let paths = save::list(&self.saves_dir());
+        if paths.is_empty() {
+            return;
+        }
+        let now = save::now();
+        let offers: Vec<Offer> = paths
+            .iter()
+            .map(|path| {
+                let title = path.file_stem().map_or(String::new(), |stem| {
+                    stem.to_string_lossy().replace('-', " ").replacen('r', "R", 1)
+                });
+                match save::read(path) {
+                    Ok(save) => Offer { title, summary: save.summary(now), readable: true },
+                    Err(why) => {
+                        Offer { title, summary: format!("cannot be read: {why}"), readable: false }
+                    }
+                }
+            })
+            .collect();
+        let mut window = LoadWindow::new(&offers);
+        self.base_mut().add_child(window.layer());
+        window.open();
+        self.saved_runs = paths;
+        self.load_window = Some(window);
+    }
+
+    /// Acts on whatever was picked in the window of saved runs.
+    fn pick_run(&mut self) {
+        let Some(window) = self.load_window.as_mut() else {
+            return;
+        };
+        if let Some(choice) = window.take_choices().into_iter().next() {
+            self.choose_run(choice);
+        }
+    }
+
+    /// Takes up a saved run, or goes on with the new one already made, and
+    /// does away with the window that offered them.
+    fn choose_run(&mut self, choice: Choice) {
+        if let Some(window) = self.load_window.take() {
+            window.layer().clone().queue_free();
+        }
+        let runs = std::mem::take(&mut self.saved_runs);
+        self.save_path = None;
+        self.since_save = 0.0;
+        let Choice::Load(index) = choice else {
+            return;
+        };
+        let Some(path) = runs.get(index) else {
+            return;
+        };
+        match save::read(path) {
+            Ok(save) => self.take_up(save, path.clone()),
+            Err(why) => godot_warn!("Could not take up {}: {why}", path.display()),
+        }
+    }
+
+    /// Puts the world as it was saved in place of what is there.
+    fn take_up(&mut self, save: SaveGame, path: PathBuf) {
+        let SaveGame { seed, map, player, horde, flock, ground, hoards, visits, .. } = save;
+        self.close_trade();
+        self.inventory_open = false;
+        self.seed = seed;
+        self.player_strength = player.strength();
+        self.bounds = map.bounds();
+        self.map = Some(map);
+        self.player = Some(player);
+        self.horde = horde;
+        self.flock = flock;
+        self.ground = ground;
+        self.hoards = hoards;
+        self.visits = visits;
+        self.clear_floaters();
+        self.draw();
+        self.sync_figures();
+        self.sync_small_figures();
+        self.sync_items();
+        self.sync_hoard_marks();
+        self.show_warning();
+        self.following = true;
+        self.place_figures();
+        self.place_camera();
+        self.save_path = Some(path);
+        self.since_save = 0.0;
+    }
+
+    /// Saves now and then while playing, and lets the run go once the player
+    /// is dead.
+    fn keep_saving(&mut self, seconds: f64) {
+        if !self.saving {
+            return;
+        }
+        if self.player.as_ref().is_some_and(|player| !player.is_alive()) {
+            self.forget_run();
+            return;
+        }
+        self.since_save += seconds;
+        if self.since_save >= AUTOSAVE_SECONDS {
+            self.save_run();
+        }
+    }
+
+    /// Writes the run over its save, or to a new file if it has none yet.
+    /// A run whose player is dead is not saved, and its save goes.
+    fn save_run(&mut self) -> bool {
+        self.since_save = 0.0;
+        if !self.saving || self.load_window.is_some() {
+            return false;
+        }
+        let (Some(map), Some(player)) = (self.map.as_ref(), self.player.as_ref()) else {
+            return false;
+        };
+        if !player.is_alive() {
+            self.forget_run();
+            return false;
+        }
+        let save = SaveGame::new(
+            self.seed,
+            map.clone(),
+            player.clone(),
+            self.horde.clone(),
+            self.flock.clone(),
+            self.ground.clone(),
+            self.hoards.clone(),
+            self.visits.clone(),
+        );
+        let dir = self.saves_dir();
+        let path = self.save_path.get_or_insert_with(|| save::fresh_path(&dir));
+        match save::write(path, &save) {
+            Ok(()) => true,
+            Err(why) => {
+                godot_warn!("Could not save to {}: {why}", path.display());
+                false
+            }
+        }
+    }
+
+    /// The folder for saves, as a path the file system knows.
+    fn saves_dir(&self) -> PathBuf {
+        let folder = ProjectSettings::singleton().globalize_path(&self.save_folder);
+        PathBuf::from(folder.to_string())
+    }
+
+    /// Does away with the run's save: it is over.
+    fn forget_run(&mut self) {
+        let Some(path) = self.save_path.take() else {
+            return;
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => godot_print!("The run is over, and its save is gone."),
+            Err(why) => godot_warn!("Could not remove {}: {why}", path.display()),
+        }
+    }
+
     fn expect_visits(&mut self) {
         self.close_trade();
         self.visits = Visits::new(mix(self.seed as u64 ^ TRADER_STREAM));

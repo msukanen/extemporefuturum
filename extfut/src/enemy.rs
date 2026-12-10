@@ -58,14 +58,14 @@ const HOLD_BACK: f32 = 0.25;
 /// Gives strengths their own run of luck, apart from what an enemy does.
 const STRENGTH_STREAM: u64 = 0x5354_5245_4e47_0001;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mood {
     Wandering,
     Chasing,
 }
 
 /// How big an enemy is, which says much about how it fights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Build {
     /// Frail and short in the reach, but quick.
     Small,
@@ -95,7 +95,7 @@ impl Build {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Enemy {
     body: Body,
     fighter: Fighter,
@@ -265,9 +265,11 @@ impl Enemy {
 }
 
 /// All the enemies on a map.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Horde {
     enemies: Vec<Enemy>,
+    /// Worked out afresh when needed, so not kept in a save.
+    #[serde(skip)]
     trail: Option<Trail>,
 }
 

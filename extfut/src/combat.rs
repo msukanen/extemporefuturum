@@ -7,7 +7,7 @@ use crate::body::Body;
 use crate::map::{Map, TilePos};
 
 /// What somebody brings to a fight.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     /// Damage it takes to kill them when unhurt; at least 1.
     pub hit_points: u32,
@@ -21,7 +21,7 @@ pub struct Stats {
 }
 
 /// What equipment adds to somebody's [Stats]. Nobody's own stats change by it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Gear {
     /// Added to the damage of a blow.
     pub attack: u32,
@@ -67,7 +67,7 @@ pub struct Blow {
 const ON_TIME: f32 = 0.0001;
 
 /// The state of somebody who can strike and be struck.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fighter {
     /// Their own, without what they carry.
     stats: Stats,

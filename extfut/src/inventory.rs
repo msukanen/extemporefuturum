@@ -4,7 +4,7 @@
 use crate::item::ItemKind;
 
 /// One or more items of a kind, kept together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stack {
     kind: &'static ItemKind,
     /// From 1 to the kind's [ItemKind::stack_limit].
@@ -27,7 +27,7 @@ impl Stack {
 }
 
 /// Stacks of items, in the order they were first picked up.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
     stacks: Vec<Stack>,
 }

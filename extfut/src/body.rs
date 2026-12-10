@@ -23,7 +23,7 @@ pub(crate) fn walking_pace(cover: Option<Cover>) -> f32 {
     crate::swimming::pace(cover, 0, false)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Body {
     pub x: f32,
     pub y: f32,

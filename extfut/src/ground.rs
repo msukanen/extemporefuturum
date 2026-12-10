@@ -34,7 +34,7 @@ const LOOT: [(&ItemKind, i32); 12] = [
 const TOGETHER: f32 = 0.3;
 
 /// Some items of one kind lying in one spot.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Pile {
     pub kind: &'static ItemKind,
     /// At least 1, and no more than fit in a stack.
@@ -67,7 +67,7 @@ pub struct Pickup {
 }
 
 /// All the items lying about on a map.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ground {
     piles: Vec<Pile>,
 }

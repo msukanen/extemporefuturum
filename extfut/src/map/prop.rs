@@ -13,7 +13,7 @@ pub const MAX_PROPS: u32 = 128;
 /// Tries per requested prop before giving up on finding a spot.
 const ATTEMPTS: u32 = 60;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PropKind {
     Pillar,
     Statue,
@@ -21,7 +21,7 @@ pub enum PropKind {
     Shelf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prop {
     pub kind: PropKind,
     /// The tile of the footprint with the smallest coordinates.

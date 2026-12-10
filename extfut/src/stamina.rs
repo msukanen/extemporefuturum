@@ -18,7 +18,7 @@ pub const fn capacity(level: u32) -> u32 {
 }
 
 /// How much is left, and whether it ever ran out and has yet to recover.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stamina {
     current: f32,
     exhausted: bool,

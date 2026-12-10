@@ -424,3 +424,51 @@ pub const SCRAP_BREASTPLATE: ItemKind =
 pub const WORN_BOOTS: ItemKind =
     ItemKind::new("worn boots", 5, &[MaterialAmount::new(Material::Leather, 600)])
         .armor(Slot::Feet, 5);
+
+/// Every kind of item there is, for finding one by its name.
+pub const KINDS: [&ItemKind; 23] = [
+    &SPOON,
+    &RAW_MEAT,
+    &DRIED_MEAT,
+    &IRON_SCRAP,
+    &PLANK,
+    &LEATHER_STRAP,
+    &BRASS_BUTTON,
+    &ODD_PEBBLE,
+    &CRACKED_CAULDRON,
+    &TREASURE_MAP,
+    &SILVER_GOBLET,
+    &GOLD_RING,
+    &RUBY,
+    &RUSTY_KNIFE,
+    &WOODEN_CLUB,
+    &SPEAR,
+    &SHOVEL,
+    &PICKAXE,
+    &LEATHER_CAP,
+    &IRON_HELM,
+    &LEATHER_JERKIN,
+    &SCRAP_BREASTPLATE,
+    &WORN_BOOTS,
+];
+
+/// The kind of item called `name`, if there is one.
+pub fn kind_named(name: &str) -> Option<&'static ItemKind> {
+    KINDS.into_iter().find(|kind| kind.name == name)
+}
+
+// In a save an item kind is written as its name, and read back as the kind of
+// that name. Renaming a kind thus breaks saves that have it.
+impl serde::Serialize for ItemKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for &'static ItemKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        kind_named(&name)
+            .ok_or_else(|| serde::de::Error::custom(format!("no such item: {name:?}")))
+    }
+}

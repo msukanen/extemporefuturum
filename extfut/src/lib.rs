@@ -16,6 +16,7 @@ pub mod item;
 pub mod map;
 pub mod player;
 pub mod rng;
+pub mod save;
 pub mod stamina;
 pub mod strength;
 pub mod swimming;
@@ -24,6 +25,7 @@ mod touch;
 pub mod touch_pad;
 pub mod trade;
 mod trade_window;
+mod load_window;
 mod view;
 
 struct ExtemporeFuturum;

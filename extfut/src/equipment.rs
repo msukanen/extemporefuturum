@@ -17,7 +17,7 @@ pub struct Digger {
 pub const BARE_HANDS: Digger = Digger { effort: 1, interval: 0.8 };
 
 /// The items equipped, by [Slot].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Equipment {
     worn: [Option<&'static ItemKind>; Slot::ALL.len()],
 }

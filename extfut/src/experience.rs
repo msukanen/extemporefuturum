@@ -18,7 +18,7 @@ pub const fn threshold(level: u32) -> u32 {
 }
 
 /// Experience gathered. It is only ever added to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Experience {
     total: u32,
 }

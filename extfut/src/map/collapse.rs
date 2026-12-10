@@ -45,7 +45,7 @@ impl Default for CollapseParams {
 }
 
 /// A collapse that has given warning but not yet come down.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Threat {
     tiles: Vec<TilePos>,
     warning_ms: u32,

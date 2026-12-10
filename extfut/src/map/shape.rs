@@ -5,7 +5,7 @@ use crate::rng::Rng;
 
 /// The outline of a location. `half_w` and `half_h` are the distances from the
 /// centre tile to the edges of the bounding box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     Rect { half_w: i32, half_h: i32 },
     Ellipse { half_w: i32, half_h: i32 },
