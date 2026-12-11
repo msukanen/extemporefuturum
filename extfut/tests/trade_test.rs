@@ -325,7 +325,7 @@ fn stocks_and_purses_vary_and_stay_within_bounds() {
     let mut rng = Rng::new(1);
     let (mut bare, mut with_food, mut without_food) = (false, false, false);
     for _ in 0..500 {
-        let trader = Trader::stocked(start, &mut rng);
+        let trader = Trader::stocked(start, &mut rng, false);
         assert!((PURSE.0..=PURSE.1).contains(&trader.coins()));
         assert!(trader.stock().grams() <= TRADER_CARRY);
         assert!(trader.stock().stacks().iter().all(|stack| stack.kind().value() > 0));

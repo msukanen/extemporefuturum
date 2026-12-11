@@ -147,6 +147,11 @@ yet.
 | Spade in soft earth | A bout of digging at the ground | `Dug::Ground(Unearthing::Digging)` and `Barren` | built |
 | Hollow knock, a muffled clink | Digging where something is buried (could play a little before it comes up) | `Unearthing::Digging { left }` | suggested |
 | Coins and a bright chime | A hoard comes up | `Hoards::take_spoils()`, `MapView::unearthed()` | built |
+| Hammer on wood | A plank laid on a chasm, a fuller knock when the bridge is done | `Laid::Plank`, `Laid::Bridged` | built |
+| A yell fading down, then a thud | Falling into a chasm, and landing below | `Player::fall()`, `MapView::fall_into_chasm()` | built |
+| Gravel trickling over an edge | Standing at a chasm's edge (a warning before a misstep) | `Player::steps_into_chasm` from close by | suggested |
+| Line cast, a plop | Starting to fish | `Fished::Waiting` after `Fished::Not` | built |
+| Splash and a flapping fish | A catch | `Fished::Caught` | built |
 
 ## General thoughts
 

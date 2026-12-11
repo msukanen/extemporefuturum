@@ -75,7 +75,7 @@ impl Swimming {
 /// or not.
 pub fn pace(cover: Option<Cover>, level: u32, exhausted: bool) -> f32 {
     let base = match cover {
-        None => 1.0,
+        None | Some(Cover::Bridge | Cover::Chasm) => 1.0,
         Some(Cover::Wet) => 0.8,
         Some(Cover::Shallow) => 0.55,
         Some(Cover::Deep) => SWIM_PACE + SWIM_PACE_PER_LEVEL * level.min(MAX_SWIMMING) as f32,

@@ -34,6 +34,10 @@ pub enum Cover {
     Shallow,
     /// Slippery floor beside water. Only found on base map floor.
     Wet,
+    /// A drop nobody walks over. Only found on base map floor.
+    Chasm,
+    /// Planks laid over a chasm, walked like any floor.
+    Bridge,
 }
 
 impl Cover {
@@ -110,7 +114,7 @@ pub(super) fn flood(
 }
 
 /// The tiles of a new channel from one side of the bounds to the other.
-fn channel(
+pub(super) fn channel(
     rng: &mut Rng,
     (min, max): (TilePos, TilePos),
     landmarks: &[TilePos],

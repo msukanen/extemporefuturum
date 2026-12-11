@@ -10,6 +10,7 @@ use crate::body::{BODY_RADIUS, Body};
 use crate::combat::clear_between;
 use crate::inventory::Inventory;
 use crate::item::{
+    FISHING_ROD, RAW_FISH,
     BRASS_BUTTON, CRACKED_CAULDRON, DRIED_MEAT, IRON_HELM, IRON_SCRAP, ItemKind, LEATHER_CAP,
     LEATHER_JERKIN, LEATHER_STRAP, PICKAXE, PLANK, RAW_MEAT, RUSTY_KNIFE, SCRAP_BREASTPLATE,
     SHOVEL, SPEAR, SPOON, TREASURE_MAP, WOODEN_CLUB, WORN_BOOTS,
@@ -48,7 +49,9 @@ const ELBOW_ROOM: f32 = 1.0;
 
 /// What a trader may have along: the chance of it out of 100, and the least and
 /// most of it.
-const OFFERS: [(&ItemKind, u32, i32, i32); 19] = [
+const OFFERS: [(&ItemKind, u32, i32, i32); 21] = [
+    (&FISHING_ROD, 20, 1, 1),
+    (&RAW_FISH, 15, 1, 4),
     (&SHOVEL, 15, 1, 1),
     (&PICKAXE, 10, 1, 1),
     (&RUSTY_KNIFE, 20, 1, 1),
@@ -69,6 +72,10 @@ const OFFERS: [(&ItemKind, u32, i32, i32); 19] = [
     (&CRACKED_CAULDRON, 10, 1, 1),
     (&TREASURE_MAP, 25, 1, 2),
 ];
+
+/// Planks a trader always has where there is a chasm to bridge, on top of
+/// whatever else they have.
+pub const PLANKS_FOR_CHASM: u32 = 10;
 
 /// What a trader pays for one of a kind; nothing for what is of no interest.
 pub const fn price_paid(kind: &ItemKind) -> u32 {
@@ -131,13 +138,17 @@ impl Trader {
     }
 
     /// A trader in the middle of `pos` with whatever luck has given them to sell,
-    /// which may be nothing, and some money.
-    pub fn stocked(pos: TilePos, rng: &mut Rng) -> Self {
+    /// which may be nothing, and some money. Where there is a `chasm` to cross
+    /// they bring planks for it besides.
+    pub fn stocked(pos: TilePos, rng: &mut Rng, chasm: bool) -> Self {
         let mut trader = Self::at(pos);
         for (kind, chance, least, most) in OFFERS {
             if rng.chance(chance) {
                 trader.add_stock(kind, rng.range(least, most) as u32);
             }
+        }
+        if chasm {
+            trader.add_stock(&PLANK, PLANKS_FOR_CHASM);
         }
         trader.coins = rng.range(PURSE.0 as i32, PURSE.1 as i32) as u32;
         trader
@@ -349,8 +360,8 @@ impl Visits {
         self.trader.as_ref().map(|_| self.left)
     }
 
-    /// Lets `seconds` pass. A trader keeps clear of the player and the `enemies`
-    /// on arriving, and stays on while `trading`. One whose spot gets buried or
+    /// Lets `seconds` pass. A trader arrives where the player can walk to,
+    /// keeping clear of them and the `enemies`, and stays on while `trading`. One whose spot gets buried or
     /// flooded leaves at once.
     pub fn update(
         &mut self,
@@ -369,9 +380,11 @@ impl Visits {
                 return None;
             }
             let from_player = player.position();
+            let near = map.walkable_from(player.tile());
             let spots: Vec<TilePos> = spots(map)
                 .filter(|&pos| {
-                    away(pos, from_player) >= ARRIVAL_DISTANCE
+                    near.contains(&pos)
+                        && away(pos, from_player) >= ARRIVAL_DISTANCE
                         && enemies.iter().all(|&enemy| away(pos, enemy) >= ENEMY_BERTH)
                 })
                 .collect();
@@ -380,7 +393,7 @@ impl Visits {
                 return None;
             }
             let pos = spots[self.rng.range(0, spots.len() as i32 - 1) as usize];
-            let trader = Trader::stocked(pos, &mut self.rng);
+            let trader = Trader::stocked(pos, &mut self.rng, map.has_chasm());
             self.arrive(trader);
             return Some(News::Arrived);
         };
@@ -413,9 +426,11 @@ impl Visits {
     /// there is nowhere for one to stand.
     pub fn summon(&mut self, map: &Map, player: &Player, enemies: &[(f32, f32)]) -> bool {
         let from = player.position();
+        let near = map.walkable_from(player.tile());
         let nearest = spots(map)
             .filter(|&pos| {
-                away(pos, from) >= ELBOW_ROOM
+                near.contains(&pos)
+                    && away(pos, from) >= ELBOW_ROOM
                     && enemies.iter().all(|&enemy| away(pos, enemy) >= ELBOW_ROOM)
             })
             .min_by(|&a, &b| {
@@ -432,7 +447,7 @@ impl Visits {
         };
         let trader = match self.trader.take() {
             Some(trader) => Trader { body: Body::at(pos), ..trader },
-            None => Trader::stocked(pos, &mut self.rng),
+            None => Trader::stocked(pos, &mut self.rng, map.has_chasm()),
         };
         self.arrive(trader);
         true

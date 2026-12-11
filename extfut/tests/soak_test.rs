@@ -13,9 +13,9 @@ use extfut::critter::Flock;
 use extfut::enemy::Horde;
 use extfut::ground::Ground;
 use extfut::hoard::Hoards;
-use extfut::item::Slot;
+use extfut::item::{FISHING_ROD, PLANK, Slot};
 use extfut::map::{
-    CollapseParams, MAX_COLLAPSE_DEPTH, MAX_RIVER_WIDTH, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map,
+    ChasmParams, CollapseParams, MAX_CHASM_WIDTH, MAX_COLLAPSE_DEPTH, MAX_RIVER_WIDTH, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map,
     MapParams, RiverParams,
 };
 use extfut::map::PropParams;
@@ -46,6 +46,10 @@ fn random_params(rng: &mut Rng) -> MapParams {
             width: rng.range(1, MAX_RIVER_WIDTH),
             wet_margin: rng.range(0, MAX_WET_MARGIN),
         },
+        chasm: ChasmParams {
+            chance_percent: if rng.chance(70) { 100 } else { 0 },
+            width: rng.range(1, MAX_CHASM_WIDTH),
+        },
         props: PropParams { count: rng.range(0, 40) as u32 },
         collapses: CollapseParams {
             count: rng.range(0, 40) as u32,
@@ -62,19 +66,47 @@ fn check_positions(what: &str, positions: impl Iterator<Item = (f32, f32)>) {
     }
 }
 
+/// Everything on one level but the player.
+struct Level {
+    map: Map,
+    horde: Horde,
+    flock: Flock,
+    ground: Ground,
+    hoards: Hoards,
+    visits: Visits,
+}
+
+fn level(seed: u64, params: &MapParams, rng: &mut Rng) -> Level {
+    let map = Map::generate(seed, params);
+    Level {
+        horde: Horde::spawn(&map, mix(seed ^ 1), rng.range(0, 40) as u32),
+        flock: Flock::spawn(&map, mix(seed ^ 2), rng.range(0, 40) as u32),
+        ground: Ground::scatter(&map, mix(seed ^ 3), rng.range(0, 60) as u32),
+        hoards: Hoards::bury(&map, mix(seed ^ 4), rng.range(0, 10) as u32),
+        visits: Visits::new(mix(seed ^ 5)),
+        map,
+    }
+}
+
 /// One world, played by the bot. Panics on anything amiss.
 fn play(seed: u64, params: &MapParams) {
     let mut rng = Rng::new(mix(seed ^ 0xb07));
-    let mut map = Map::generate(seed, params);
+    let Level { mut map, mut horde, mut flock, mut ground, mut hoards, mut visits } =
+        level(seed, params, &mut rng);
     let mut player = Player::spawn(&map);
-    let mut horde = Horde::spawn(&map, mix(seed ^ 1), rng.range(0, 40) as u32);
-    let mut flock = Flock::spawn(&map, mix(seed ^ 2), rng.range(0, 40) as u32);
-    let mut ground = Ground::scatter(&map, mix(seed ^ 3), rng.range(0, 60) as u32);
-    let mut hoards = Hoards::bury(&map, mix(seed ^ 4), rng.range(0, 10) as u32);
-    let mut visits = Visits::new(mix(seed ^ 5));
+    // Half the time ready to bridge and fish; otherwise chasms are fallen into.
+    let equipped = rng.chance(50);
+    if equipped {
+        player.pick_up(&PLANK, 8);
+        player.pick_up(&FISHING_ROD, 1);
+    }
+    let mut depth = 0u64;
     let mut heading = (0.0, 0.0);
     let frames = (SECONDS / FRAME) as u32;
     let saved_at = frames / 2;
+    if equipped && let Some(rod) = player.inventory().stacks().iter().position(|s| s.kind() == &FISHING_ROD) {
+        player.equip(rod);
+    }
     for frame in 0..frames {
         // Now and then a new way to go, sometimes none.
         if frame % 45 == 0 {
@@ -90,6 +122,19 @@ fn play(seed: u64, params: &MapParams) {
         }
         if frame == 900 {
             map.threaten_river(rng.next_u64(), &params.river, 2000);
+        }
+        // Over the edge of a chasm, and down to a new level, landing near.
+        if player.steps_into_chasm(&map, heading.0, heading.1) {
+            player.fall();
+            if player.is_alive() {
+                depth += 1;
+                let below = mix(seed ^ depth.wrapping_mul(0x9e37));
+                Level { map, horde, flock, ground, hoards, visits } = level(below, params, &mut rng);
+                let (x, y) = player.position();
+                let spot = map.landing_near(x, y).unwrap_or_else(|| Player::spawn(&map).tile());
+                player.move_to(spot);
+                assert!(player.fits(&map), "landed in rock at {spot:?}");
+            }
         }
         let happened = map.tick((FRAME * 1000.0) as u32);
         if !happened.is_empty() {
@@ -111,7 +156,11 @@ fn play(seed: u64, params: &MapParams) {
         let here = player.tile();
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             player.dig(&mut map, here.offset(dx, dy));
+            if equipped {
+                player.lay_plank(&mut map, here.offset(dx, dy));
+            }
         }
+        player.fish(&map, heading == (0.0, 0.0), FRAME);
         if frame % 20 == 0 {
             player.dig_ground(&map, &mut hoards, here);
             for spoils in hoards.take_spoils() {
@@ -123,7 +172,7 @@ fn play(seed: u64, params: &MapParams) {
         }
         // Use what is carried: wear the best, read maps, eat.
         if frame % 60 == 30 {
-            for slot in Slot::ALL {
+            for slot in Slot::ALL.into_iter().filter(|&slot| !equipped || slot != Slot::Tool) {
                 if let Some(index) = player.best_for(slot) {
                     player.equip(index);
                 }
@@ -190,6 +239,7 @@ fn worlds_on_random_seeds_hold_up() {
             MapParams {
                 river: RiverParams { chance_percent: 100, ..RiverParams::default() },
                 collapses: CollapseParams { count: 4, ..CollapseParams::default() },
+                chasm: ChasmParams { chance_percent: 100, ..ChasmParams::default() },
                 props: PropParams { count: 12 },
                 ..MapParams::default()
             }

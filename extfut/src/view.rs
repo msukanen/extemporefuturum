@@ -30,16 +30,18 @@ use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::ground::{Ground, MAX_SCATTERED, Pickup, Pile};
 use crate::hoard::{Hoards, MAX_HOARDS, Unearthing, direction_to};
 use crate::inventory::Stack;
-use crate::item::{ItemKind, Material as Stuff, TREASURE_MAP};
+use crate::item::{FISHING_ROD, ItemKind, Material as Stuff, PLANK, TREASURE_MAP};
 use crate::map::{
-    CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
+    ChasmParams, CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, MAX_CHASM_WIDTH, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
 use crate::item::Slot;
 use crate::load_window::{Choice, LoadWindow, Offer};
 use crate::save::{self, SaveGame};
-use crate::player::{Dug, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used};
+use crate::player::{
+    Dug, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used,
+};
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::swimming::MAX_SWIMMING;
@@ -119,6 +121,16 @@ const LOOT_STREAM: u64 = 0x4c4f_4f54_0000_0001;
 const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
 /// Likewise for what is buried.
 const HOARD_STREAM: u64 = 0x484f_4152_4400_0001;
+/// And for each level further down, which is a map of its own.
+const DEPTH_STREAM: u64 = 0x4445_4550_4552_0001;
+/// How far below the floor the bottom of a chasm shows.
+const CHASM_DROP: f32 = 3.0;
+/// The pale lip along a chasm's edge, which tells it from the dark beyond the
+/// map: how wide it is, and how far its face reaches down into the chasm.
+const RIM_WIDTH: f32 = 0.14;
+const RIM_DROP: f32 = 1.2;
+/// Planks the test window hands out at a time.
+const PLANKS_GIVEN: u32 = 6;
 /// Hoards the preview buries to begin with.
 const PREVIEW_HOARDS: u32 = 3;
 /// Where runs are saved, unless told otherwise.
@@ -215,6 +227,19 @@ fn test_options() -> Vec<TestOption> {
             (1.0, f64::from(MAX_RIVER_WIDTH), 1.0),
             |v| f64::from(v.river_width),
             |v, n| v.set_river(i64::from(v.river_percent), n as i64),
+        ),
+        switch(
+            "Water and rock",
+            "Chasm",
+            |v| f64::from(u8::from(v.chasm_percent > 0)),
+            |v, n| v.set_chasm(if n != 0.0 { 100 } else { 0 }, i64::from(v.chasm_width)),
+        ),
+        number(
+            "Water and rock",
+            "Chasm width",
+            (1.0, f64::from(MAX_CHASM_WIDTH), 1.0),
+            |v| f64::from(v.chasm_width),
+            |v, n| v.set_chasm(i64::from(v.chasm_percent), n as i64),
         ),
         number(
             "Water and rock",
@@ -322,6 +347,15 @@ fn test_options() -> Vec<TestOption> {
         action("Give me a treasure map", |v, _| {
             v.give_treasure_map();
         }),
+        action("Give me planks", |v, _| {
+            v.give_planks(i64::from(PLANKS_GIVEN));
+        }),
+        action("Give me a fishing rod", |v, _| {
+            v.give_fishing_rod();
+        }),
+        action("Fall to the next depth", |v, _| {
+            v.fall();
+        }),
         action("Fit the whole map", |v, _| v.fit_view()),
         action("Follow the player", |v, _| v.follow_player()),
     ]
@@ -355,6 +389,20 @@ pub struct MapView {
     river_percent: u32,
     #[export]
     river_width: i32,
+    /// Chance, out of 100, for a map to have a chasm across it.
+    #[export]
+    chasm_percent: u32,
+    #[export]
+    chasm_width: i32,
+    /// How many levels down the player is, from 0 at the top. Each is a map
+    /// of its own, made from the seed and this.
+    depth: u32,
+    /// How far the player is through the wait for a bite, in percent, while
+    /// fishing.
+    fishing: Option<u32>,
+    /// A way to walk as if keys were held, for scripts, which cannot press
+    /// keys that a window out of focus will heed.
+    held_heading: (f32, f32),
     /// How many tiles of floor beside a river are wet.
     #[export]
     wet_margin: i32,
@@ -510,6 +558,12 @@ impl INode3D for MapView {
             // Unlike the library default, the preview starts with a river.
             river_percent: 100,
             river_width: defaults.river.width,
+            // Likewise with a chasm.
+            chasm_percent: 100,
+            chasm_width: defaults.chasm.width,
+            depth: 0,
+            fishing: None,
+            held_heading: (0.0, 0.0),
             wet_margin: defaults.river.wet_margin,
             collapse_count: 4,
             collapse_depth: defaults.collapses.depth,
@@ -633,7 +687,7 @@ impl INode3D for MapView {
         // The stick adds to the keys, which is as good as nothing when only
         // one of them is in use.
         let (stick_x, stick_z) = self.touch.as_ref().map_or((0.0, 0.0), TouchControls::walk);
-        let heading = (x + stick_x, z + stick_z);
+        let heading = (x + stick_x + self.held_heading.0, z + stick_z + self.held_heading.1);
         let x = axis(keys(Key::LEFT), keys(Key::RIGHT));
         let z = axis(keys(Key::UP), keys(Key::DOWN));
         // The arrows have other work while the inventory or trading is open.
@@ -650,6 +704,14 @@ impl INode3D for MapView {
         // Two fingers on the world are for pinching, not for digging.
         if self.touch.as_ref().is_some_and(|touch| touch.fingers_on_world() >= 2) {
             self.digging = false;
+        }
+        // Walking at a chasm's edge goes over it.
+        let over_edge = match (self.player.as_ref(), self.map.as_ref()) {
+            (Some(player), Some(map)) => player.steps_into_chasm(map, heading.0, heading.1),
+            _ => false,
+        };
+        if over_edge {
+            self.fall_into_chasm();
         }
         // The others take part in the player's walking, being in the way of it.
         let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
@@ -673,6 +735,8 @@ impl INode3D for MapView {
             pickups = self.ground.collect(map, player);
         }
         self.show_exertion(swimming);
+        let still = heading == (0.0, 0.0) && !self.attacking;
+        self.go_fishing(still, delta as f32);
         self.keep_digging();
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
@@ -958,6 +1022,7 @@ impl MapView {
     #[func]
     pub fn show_seed(&mut self, seed: i64) {
         self.seed = seed;
+        self.depth = 0;
         self.player = None;
         self.rebuild();
         if self.following {
@@ -1047,6 +1112,82 @@ impl MapView {
         self.river_percent = percent.clamp(0, 100) as u32;
         self.river_width = width.clamp(1, i64::from(MAX_RIVER_WIDTH)) as i32;
         self.rebuild();
+    }
+
+    /// Changes the chance of a chasm and its width, and redraws the map.
+    #[func]
+    pub fn set_chasm(&mut self, percent: i64, width: i64) {
+        self.chasm_percent = percent.clamp(0, 100) as u32;
+        self.chasm_width = width.clamp(1, i64::from(MAX_CHASM_WIDTH)) as i32;
+        self.rebuild();
+    }
+
+    /// The chasm tiles not yet bridged.
+    #[func]
+    pub fn chasm_positions(&self) -> Array<Vector2i> {
+        let Some(map) = self.map.as_ref() else {
+            return Array::new();
+        };
+        map.covers()
+            .filter(|&(_, cover)| cover == Cover::Chasm)
+            .map(|(pos, _)| Vector2i::new(pos.x, pos.y))
+            .collect()
+    }
+
+    /// Has the player lay a plank on the chasm at tile `x`, `y`. False if no
+    /// plank went down.
+    #[func]
+    pub fn lay_plank(&mut self, x: i32, y: i32) -> bool {
+        matches!(self.lay_plank_at(TilePos::new(x, y), false), Laid::Plank { .. } | Laid::Bridged)
+    }
+
+    /// Puts up to `count` planks in the player's pack; returns how many fit.
+    #[func]
+    pub fn give_planks(&mut self, count: i64) -> i64 {
+        let count = count.clamp(0, 1_000) as u32;
+        let taken = self.player.as_mut().map_or(0, |player| player.pick_up(&PLANK, count));
+        self.place_figures();
+        i64::from(taken)
+    }
+
+    /// Puts a fishing rod in the player's pack. False if there was no room.
+    #[func]
+    pub fn give_fishing_rod(&mut self) -> bool {
+        let taken = self.player.as_mut().is_some_and(|player| player.pick_up(&FISHING_ROD, 1) == 1);
+        self.place_figures();
+        taken
+    }
+
+    /// Has the player fall into a chasm, wherever they are. False if they
+    /// were dead already.
+    #[func]
+    pub fn fall(&mut self) -> bool {
+        if !self.player.as_ref().is_some_and(Player::is_alive) {
+            return false;
+        }
+        self.fall_into_chasm();
+        true
+    }
+
+    /// Has the player walk towards `dx`, `dy` as if keys were held, until
+    /// told to stop with zeros. For scripts.
+    #[func]
+    pub fn hold_heading(&mut self, dx: f32, dy: f32) {
+        let finite = |n: f32| if n.is_finite() { n.clamp(-1.0, 1.0) } else { 0.0 };
+        self.held_heading = (finite(dx), finite(dy));
+    }
+
+    /// How many levels down the player is, from 0 at the top.
+    #[func]
+    pub fn depth(&self) -> i64 {
+        i64::from(self.depth)
+    }
+
+    /// How far the player is through the wait for a bite, in percent, or -1
+    /// if not fishing.
+    #[func]
+    pub fn fishing_progress(&self) -> i64 {
+        self.fishing.map_or(-1, i64::from)
     }
 
     /// Changes the collapses asked for and redraws the same map, keeping the
@@ -1457,8 +1598,8 @@ impl MapView {
         self.player.as_ref().map_or(1, |player| i64::from(player.level()))
     }
 
-    /// What covers the floor at tile `x`, `y`: `"deep"`, `"shallow"`, `"wet"`, or
-    /// nothing at all.
+    /// What covers the floor at tile `x`, `y`: `"deep"`, `"shallow"`, `"wet"`,
+    /// `"chasm"`, `"bridge"`, or nothing at all.
     #[func]
     pub fn cover_at(&self, x: i32, y: i32) -> GString {
         let cover = self.map.as_ref().and_then(|map| map.cover(TilePos::new(x, y)));
@@ -1466,6 +1607,8 @@ impl MapView {
             Some(Cover::Deep) => "deep",
             Some(Cover::Shallow) => "shallow",
             Some(Cover::Wet) => "wet",
+            Some(Cover::Chasm) => "chasm",
+            Some(Cover::Bridge) => "bridge",
             None => "",
         }
         .into()
@@ -1514,6 +1657,14 @@ impl MapView {
     /// about. The map stays as it is.
     #[func]
     pub fn respawn(&mut self) {
+        // Starting over is from the top.
+        if self.depth > 0 {
+            self.depth = 0;
+            self.player = None;
+            self.rebuild();
+            self.place_figures();
+            return;
+        }
         let Some(map) = self.map.as_ref() else {
             return;
         };
@@ -1727,6 +1878,10 @@ impl MapView {
                 width: self.river_width,
                 wet_margin: self.wet_margin.clamp(0, MAX_WET_MARGIN),
             },
+            chasm: ChasmParams {
+                chance_percent: self.chasm_percent,
+                width: self.chasm_width.clamp(1, MAX_CHASM_WIDTH),
+            },
             props: PropParams { count: self.prop_count },
             collapses: CollapseParams {
                 count: self.collapse_count.min(MAX_PREVIEW_COLLAPSES),
@@ -1932,9 +2087,15 @@ impl MapView {
             self.dig_at(pos, quiet);
             return;
         }
-        // No rubble there: the ground, where the line of sight meets it.
+        // No rubble there: the ground, where the line of sight meets it, or a
+        // chasm to bridge.
         let point = from + towards * (-from.y / towards.y);
-        self.dig_ground_at(TilePos::new(point.x.round() as i32, point.z.round() as i32), quiet);
+        let pos = TilePos::new(point.x.round() as i32, point.z.round() as i32);
+        if self.map.as_ref().is_some_and(|map| map.is_chasm(pos)) {
+            self.lay_plank_at(pos, quiet);
+            return;
+        }
+        self.dig_ground_at(pos, quiet);
     }
 
     /// Has the player dig the ground at `pos` for what may be buried, and shows
@@ -2015,7 +2176,7 @@ impl MapView {
         let Some(map) = self.map.as_ref() else {
             return;
         };
-        self.hoards = Hoards::bury(map, mix(self.seed as u64 ^ HOARD_STREAM), self.hoard_count);
+        self.hoards = Hoards::bury(map, mix(self.level_seed() ^ HOARD_STREAM), self.hoard_count);
         self.sync_hoard_marks();
     }
 
@@ -2118,10 +2279,24 @@ impl MapView {
     /// Generates the map afresh and draws it. The player stays put if the spot
     /// is still open, and otherwise goes back to the way in.
     fn rebuild(&mut self) {
-        let map = Map::generate(self.seed as u64, &self.params());
+        self.rebuild_with(false);
+    }
+
+    /// [MapView::rebuild], with the player `landing` from a fall: where they
+    /// come down depends on where they went over, and they keep what they had.
+    fn rebuild_with(&mut self, landing: bool) {
+        let map = Map::generate(self.level_seed(), &self.params());
         self.bounds = map.bounds();
-        let staying = self.player.take().filter(|player| player.is_alive() && player.fits(&map));
-        let mut player = staying.unwrap_or_else(|| Player::spawn(&map));
+        let mut player = match self.player.take().filter(Player::is_alive) {
+            Some(mut player) if landing => {
+                let (x, y) = player.position();
+                let spot = map.landing_near(x, y).unwrap_or_else(|| Player::spawn(&map).tile());
+                player.move_to(spot);
+                player
+            }
+            Some(player) if player.fits(&map) => player,
+            _ => Player::spawn(&map),
+        };
         player.set_strength(self.player_strength);
         self.player = Some(player);
         self.map = Some(map);
@@ -2160,6 +2335,15 @@ impl MapView {
         ] {
             holder.add_child(&batch(&tiles, FLOOR_DEPTH, -FLOOR_DEPTH / 2.0, color));
         }
+        // The bottom of a chasm, far down; planks laid on it, short of a
+        // bridge, a little below the floor; and bridges level with it.
+        let (planked, open): (Vec<TilePos>, Vec<TilePos>) =
+            covered(Cover::Chasm).into_iter().partition(|&pos| map.planks_at(pos) > 0);
+        holder.add_child(&batch(&open, FLOOR_DEPTH, -CHASM_DROP, Color::from_rgb(0.05, 0.04, 0.04)));
+        holder.add_child(&batch(&planked, 0.1, -0.35, Color::from_rgb(0.42, 0.29, 0.16)));
+        holder.add_child(&chasm_rims(&map));
+        let bridges = covered(Cover::Bridge);
+        holder.add_child(&batch(&bridges, FLOOR_DEPTH, -FLOOR_DEPTH / 2.0, Color::from_rgb(0.62, 0.44, 0.24)));
         for (tiles, color) in [
             (covered(Cover::Shallow), Color::from_rgb(0.18, 0.55, 0.58)),
             (covered(Cover::Deep), Color::from_rgb(0.05, 0.24, 0.40)),
@@ -2220,7 +2404,9 @@ impl MapView {
                  O (or click them): trade with a trader\n\
                  attack {}, {} blows a second, range {}\n\
                  Left click (hold): dig rubble within reach ({} tiles left), or the ground at an X\n\
-                 I, then Enter on a treasure map: read it",
+                 I, then Enter on a treasure map: read it\n\
+                 Left click (hold) a chasm, with planks: bridge it; walk into it: fall to the next depth\n\
+                 Stand still by deep water with a fishing rod: fish",
                 self.seed,
                 map.locations().len(),
                 map.links().len(),
@@ -2306,7 +2492,7 @@ impl MapView {
         let Some(map) = self.map.as_ref() else {
             return;
         };
-        let seed = mix(self.seed as u64 ^ ENEMY_STREAM);
+        let seed = mix(self.level_seed() ^ ENEMY_STREAM);
         self.horde = Horde::spawn(map, seed, self.enemy_count);
         self.sync_figures();
         self.place_figures();
@@ -2317,7 +2503,7 @@ impl MapView {
         let Some(map) = self.map.as_ref() else {
             return;
         };
-        let seed = mix(self.seed as u64 ^ CRITTER_STREAM);
+        let seed = mix(self.level_seed() ^ CRITTER_STREAM);
         self.flock = Flock::spawn(map, seed, self.critter_count);
         self.sync_small_figures();
         self.place_figures();
@@ -2328,7 +2514,7 @@ impl MapView {
         let Some(map) = self.map.as_ref() else {
             return;
         };
-        let seed = mix(self.seed as u64 ^ LOOT_STREAM);
+        let seed = mix(self.level_seed() ^ LOOT_STREAM);
         self.ground = Ground::scatter(map, seed, self.item_count);
         self.sync_items();
         self.place_figures();
@@ -2412,10 +2598,11 @@ impl MapView {
 
     /// Puts the world as it was saved in place of what is there.
     fn take_up(&mut self, save: SaveGame, path: PathBuf) {
-        let SaveGame { seed, map, player, horde, flock, ground, hoards, visits, .. } = save;
+        let SaveGame { seed, depth, map, player, horde, flock, ground, hoards, visits, .. } = save;
         self.close_trade();
         self.inventory_open = false;
         self.seed = seed;
+        self.depth = depth;
         self.player_strength = player.strength();
         self.bounds = map.bounds();
         self.map = Some(map);
@@ -2469,7 +2656,7 @@ impl MapView {
             self.forget_run();
             return false;
         }
-        let save = SaveGame::new(
+        let mut save = SaveGame::new(
             self.seed,
             map.clone(),
             player.clone(),
@@ -2479,6 +2666,7 @@ impl MapView {
             self.hoards.clone(),
             self.visits.clone(),
         );
+        save.depth = self.depth;
         let dir = self.saves_dir();
         let path = self.save_path.get_or_insert_with(|| save::fresh_path(&dir));
         match save::write(path, &save) {
@@ -2507,9 +2695,98 @@ impl MapView {
         }
     }
 
+    /// The seed for the level the player is on.
+    fn level_seed(&self) -> u64 {
+        if self.depth == 0 {
+            self.seed as u64
+        } else {
+            mix(self.seed as u64 ^ mix(DEPTH_STREAM ^ u64::from(self.depth)))
+        }
+    }
+
+    /// The player goes over the edge of a chasm: hurt, and if they live, on
+    /// the level below.
+    fn fall_into_chasm(&mut self) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let at = player.position();
+        let damage = player.fall();
+        let red = Color::from_rgb(1.0, 0.35, 0.3);
+        if !player.is_alive() {
+            godot_print!("You fall into the chasm, and do not get up again.");
+            self.float(at, &format!("-{damage}"), red, 80);
+            self.place_figures();
+            return;
+        }
+        self.depth += 1;
+        godot_print!("You fall into the chasm, down to depth {} (-{damage}).", self.depth + 1);
+        self.close_trade();
+        self.digging = false;
+        self.rebuild_with(true);
+        self.following = true;
+        if let Some(player) = self.player.as_ref() {
+            let at = player.position();
+            self.float(at, &format!("-{damage}"), red, 80);
+            self.float((at.0, at.1 - 0.6), &format!("depth {}", self.depth + 1), red, 64);
+        }
+        self.place_figures();
+        self.place_camera();
+        // No going back to before the fall.
+        self.save_run();
+    }
+
+    /// Lets the player fish, if they stand still by deep water with a rod,
+    /// and shows what bites.
+    fn go_fishing(&mut self, still: bool, seconds: f32) {
+        let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) else {
+            return;
+        };
+        let at = player.position();
+        self.fishing = None;
+        match player.fish(map, still, seconds) {
+            Fished::Caught { kind, kept: true } => {
+                godot_print!("You catch a {}.", kind.name());
+                self.float(at, &format!("+1 {}", kind.name()), Color::from_rgb(0.6, 0.9, 1.0), 64);
+            }
+            Fished::Caught { kind, kept: false } => {
+                godot_print!("You catch a {}, but have no room for it.", kind.name());
+                self.float(at, "no room: let go", Color::from_rgb(0.85, 0.85, 0.85), 56);
+            }
+            Fished::Waiting(percent) => self.fishing = Some(percent),
+            Fished::Not => {}
+        }
+    }
+
+    /// Has the player lay a plank on the chasm at `pos`, and shows what came of
+    /// it.
+    fn lay_plank_at(&mut self, pos: TilePos, quiet: bool) -> Laid {
+        let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_mut()) else {
+            return Laid::Nothing;
+        };
+        let laid = player.lay_plank(map, pos);
+        let at = (pos.x as f32, pos.y as f32);
+        let wood = Color::from_rgb(0.85, 0.65, 0.4);
+        match laid {
+            Laid::Plank { left } => {
+                self.float(at, &format!("plank: {left} more"), wood, 52);
+                self.draw();
+            }
+            Laid::Bridged => {
+                godot_print!("A bridge spans the chasm at {}, {}.", pos.x, pos.y);
+                self.float(at, "bridged", wood, 60);
+                self.draw();
+            }
+            Laid::NoPlanks if !quiet => self.float(at, "no planks", Color::from_rgb(0.85, 0.85, 0.85), 56),
+            Laid::Far if !quiet => godot_print!("That chasm is out of reach."),
+            _ => {}
+        }
+        laid
+    }
+
     fn expect_visits(&mut self) {
         self.close_trade();
-        self.visits = Visits::new(mix(self.seed as u64 ^ TRADER_STREAM));
+        self.visits = Visits::new(mix(self.level_seed() ^ TRADER_STREAM));
     }
 
     /// Lets the trader come and go, and tells of it.
@@ -2853,7 +3130,7 @@ impl MapView {
         let sink = |pos: TilePos| match map.cover(pos) {
             Some(Cover::Deep) => SWIM_SINK,
             Some(Cover::Shallow) => WATER_DROP,
-            Some(Cover::Wet) | None => 0.0,
+            Some(Cover::Wet | Cover::Chasm | Cover::Bridge) | None => 0.0,
         };
         let (x, y) = player.position();
         if let Some(avatar) = self.avatar.as_mut() {
@@ -2870,13 +3147,19 @@ impl MapView {
         }
         if let Some(status) = self.status.as_mut() {
             let text = if player.is_alive() {
-                format!("Hit points {} / {}", player.hit_points(), player.stats().hit_points)
+                let fishing = self.fishing.map_or(String::new(), |p| format!("     Fishing {p}%"));
+                format!(
+                    "Hit points {} / {}{fishing}",
+                    player.hit_points(),
+                    player.stats().hit_points
+                )
             } else {
                 "You are dead. Press Enter to start over.".to_string()
             };
             status.set_text(&format!(
-                "{}     {text}     {}
+                "Depth {}   {}     {text}     {}
 Carrying {}     {}",
+                self.depth + 1,
                 standing(player),
                 fitness(player),
                 load(player),
@@ -3711,6 +3994,17 @@ fn instances<M: Inherits<Material>>(
     y: f32,
     material: &Gd<M>,
 ) -> Gd<MultiMeshInstance3D> {
+    let origins: Vec<Vector3> =
+        tiles.iter().map(|pos| Vector3::new(pos.x as f32, y, pos.y as f32)).collect();
+    boxes(&origins, size, material)
+}
+
+/// A box of the given size and material centred on each of `origins`.
+fn boxes<M: Inherits<Material>>(
+    origins: &[Vector3],
+    size: Vector3,
+    material: &Gd<M>,
+) -> Gd<MultiMeshInstance3D> {
     let mut mesh = BoxMesh::new_gd();
     mesh.set_size(size);
     mesh.set_material(&material.clone().upcast::<Material>());
@@ -3718,13 +4012,44 @@ fn instances<M: Inherits<Material>>(
     let mut multimesh = MultiMesh::new_gd();
     multimesh.set_transform_format(TransformFormat::TRANSFORM_3D);
     multimesh.set_mesh(&mesh);
-    multimesh.set_instance_count(tiles.len() as i32);
-    for (index, pos) in (0..).zip(tiles) {
-        let origin = Vector3::new(pos.x as f32, y, pos.y as f32);
+    multimesh.set_instance_count(origins.len() as i32);
+    for (index, &origin) in (0..).zip(origins) {
         multimesh.set_instance_transform(index, Transform3D::new(Basis::IDENTITY, origin));
     }
 
     let mut instance = MultiMeshInstance3D::new_alloc();
     instance.set_multimesh(&multimesh);
     instance
+}
+
+/// A pale stone lip along every edge where a chasm meets anything else, its
+/// face dropping into the dark.
+fn chasm_rims(map: &Map) -> Gd<Node3D> {
+    let mut stone = StandardMaterial3D::new_gd();
+    stone.set_albedo(Color::from_rgb(0.66, 0.61, 0.54));
+    stone.set_flag(Flags::DONT_RECEIVE_SHADOWS, true);
+    // Edges running along `z` (to the east and west of a tile), and along `x`.
+    let (mut along_z, mut along_x) = (Vec::new(), Vec::new());
+    let inset = 0.5 - RIM_WIDTH / 2.0;
+    let y = -RIM_DROP / 2.0;
+    for (pos, cover) in map.covers() {
+        if cover != Cover::Chasm {
+            continue;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if map.is_chasm(pos.offset(dx, dy)) {
+                continue;
+            }
+            let origin = Vector3::new(
+                pos.x as f32 + dx as f32 * inset,
+                y,
+                pos.y as f32 + dy as f32 * inset,
+            );
+            if dx == 0 { along_x.push(origin) } else { along_z.push(origin) }
+        }
+    }
+    let mut holder = Node3D::new_alloc();
+    holder.add_child(&boxes(&along_z, Vector3::new(RIM_WIDTH, RIM_DROP, 1.0), &stone));
+    holder.add_child(&boxes(&along_x, Vector3::new(1.0, RIM_DROP, RIM_WIDTH), &stone));
+    holder
 }

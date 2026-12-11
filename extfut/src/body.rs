@@ -193,7 +193,7 @@ pub(crate) fn ease_apart(
     }
 }
 
-fn tile_at(x: f32, y: f32) -> TilePos {
+pub(crate) fn tile_at(x: f32, y: f32) -> TilePos {
     TilePos::new(x.round() as i32, y.round() as i32)
 }
 

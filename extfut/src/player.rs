@@ -3,13 +3,13 @@
 //! Like the map, this is plain Rust with no Godot types. Positions are in
 //! tiles, and a tile `x`, `y` is the unit square centred on those coordinates.
 
-use crate::body::{BODY_RADIUS, Body};
+use crate::body::{BODY_RADIUS, Body, tile_at};
 use crate::combat::{Fighter, Stats};
 use crate::equipment::{Digger, Equipment};
 use crate::experience::Experience;
 use crate::hoard::{Hoards, Unearthing};
 use crate::inventory::{Inventory, Stack};
-use crate::item::{ItemKind, Slot};
+use crate::item::{Fitting, ItemKind, PLANK, RAW_FISH, Slot};
 use crate::map::{Cover, Dig, Map, TilePos};
 use crate::stamina::{self, STAMINA_PER_LEVEL, Stamina};
 use crate::strength;
@@ -34,6 +34,44 @@ pub const PLAYER_STATS: Stats =
 pub const HIT_POINTS_PER_LEVEL: u32 = 10;
 /// Attack each level climbed adds.
 pub const ATTACK_PER_LEVEL: u32 = 1;
+/// Share of their most hit points, in percent, a fall into a chasm costs.
+pub const FALL_DAMAGE_PERCENT: u32 = 35;
+/// How far from the edge of the body deep water may be for fishing in it.
+pub const FISHING_REACH: f32 = 1.0;
+/// How close to a chasm the body must come, beyond touching, to go over the
+/// edge when walking at it.
+const EDGE: f32 = 0.05;
+
+/// What came of laying a plank on a chasm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Laid {
+    /// It went down, and this many more make a bridge of the tile.
+    Plank { left: u32 },
+    /// That was the last one: the tile is a bridge now.
+    Bridged,
+    /// They have no planks.
+    NoPlanks,
+    /// Still getting their arms back from the last bout of work.
+    Resting,
+    /// The tile is beyond their reach.
+    Far,
+    /// There is no chasm there.
+    Nothing,
+    /// The dead build nothing.
+    Dead,
+}
+
+/// What came of a spell of fishing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fished {
+    /// Something bit, and is in the pack, or was let go for want of room.
+    Caught { kind: &'static ItemKind, kept: bool },
+    /// The line is in the water; this much of the wait for a bite is over,
+    /// in percent.
+    Waiting(u32),
+    /// Not fishing: no rod, no deep water near, on the move, or dead.
+    Not,
+}
 
 /// What came of trying to use an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +123,9 @@ pub struct Player {
     strain: f32,
     /// Seconds until the next bout of digging; ready at zero or below.
     dig_wait: f32,
+    /// Seconds spent fishing since the last catch.
+    #[serde(default)]
+    fishing: f32,
 }
 
 impl Player {
@@ -102,6 +143,7 @@ impl Player {
             swimming: Swimming::new(),
             strain: 0.0,
             dig_wait: 0.0,
+            fishing: 0.0,
         }
     }
 
@@ -293,6 +335,95 @@ impl Player {
         // A bout that came late makes up for it in the next.
         self.dig_wait += digger.interval;
         map.dig(pos, digger.effort).map_or(Dug::Nothing, Dug::Bout)
+    }
+
+    /// Lays a plank from the pack on the chasm at `pos`, at the pace and reach
+    /// of digging. Enough planks make the tile a bridge.
+    pub fn lay_plank(&mut self, map: &mut Map, pos: TilePos) -> Laid {
+        if !self.is_alive() {
+            return Laid::Dead;
+        }
+        if !map.is_chasm(pos) {
+            return Laid::Nothing;
+        }
+        if !self.can_reach(pos) {
+            return Laid::Far;
+        }
+        let Some(index) = self.inventory.stacks().iter().position(|s| s.kind() == &PLANK) else {
+            return Laid::NoPlanks;
+        };
+        if !self.can_dig() {
+            return Laid::Resting;
+        }
+        self.dig_wait += self.digger().interval;
+        self.inventory.remove(index, 1);
+        match map.lay_plank(pos) {
+            Some(0) => Laid::Bridged,
+            Some(left) => Laid::Plank { left },
+            None => Laid::Nothing,
+        }
+    }
+
+    /// Whether walking towards `dx`, `dy` from where they stand takes them
+    /// over the edge of a chasm: they are at the edge, and the way leads in.
+    pub fn steps_into_chasm(&self, map: &Map, dx: f32, dy: f32) -> bool {
+        let length = dx.hypot(dy);
+        if !self.is_alive() || !length.is_finite() || length == 0.0 {
+            return false;
+        }
+        let (x, y) = self.position();
+        let ahead = self.body.radius + EDGE;
+        let pos = tile_at(x + dx / length * ahead, y + dy / length * ahead);
+        map.is_chasm(pos) && self.body.distance_to(pos) <= ahead
+    }
+
+    /// Takes the harm of a fall into a chasm, and returns how much that was.
+    /// Where they land is for whoever has the say over the map.
+    pub fn fall(&mut self) -> u32 {
+        if !self.is_alive() {
+            return 0;
+        }
+        let most = self.fighter.stats().hit_points;
+        let damage = (most * FALL_DAMAGE_PERCENT).div_ceil(100).max(1);
+        let before = self.hit_points();
+        self.hurt(damage);
+        self.fishing = 0.0;
+        before - self.hit_points()
+    }
+
+    /// Lets `seconds` of fishing go by, if they are `still` with a rod in hand
+    /// and deep water within [FISHING_REACH]. Moving, or anything else, starts
+    /// the wait for a bite over.
+    pub fn fish(&mut self, map: &Map, still: bool, seconds: f32) -> Fished {
+        let rod = self.equipment.worn(Slot::Tool).and_then(ItemKind::fitting);
+        let interval = match rod {
+            Some(Fitting::Rod { interval }) => interval,
+            _ => 0.0,
+        };
+        let tile = self.tile();
+        let by_water = (-2..=2).any(|dy| {
+            (-2..=2).any(|dx| {
+                let pos = tile.offset(dx, dy);
+                map.cover(pos) == Some(Cover::Deep) && self.body.distance_to(pos) <= FISHING_REACH
+            })
+        });
+        let fishing = self.is_alive()
+            && still
+            && interval > 0.0
+            && by_water
+            && seconds.is_finite()
+            && map.cover(tile) != Some(Cover::Deep);
+        if !fishing {
+            self.fishing = 0.0;
+            return Fished::Not;
+        }
+        self.fishing += seconds.max(0.0);
+        if self.fishing < interval {
+            return Fished::Waiting((self.fishing / interval * 100.0) as u32);
+        }
+        self.fishing = 0.0;
+        let kept = self.pick_up(&RAW_FISH, 1) == 1;
+        Fished::Caught { kind: &RAW_FISH, kept }
     }
 
     /// Digs at the ground on `pos`, where it is clear floor, in the hope of what

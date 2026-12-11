@@ -3,6 +3,7 @@
 //! This module is plain Rust with no Godot types, so it can be tested without
 //! the engine. A seed and [MapParams] always produce the same [Map].
 
+mod chasm;
 mod collapse;
 mod corridor;
 mod grid;
@@ -13,6 +14,7 @@ mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+pub use chasm::{ChasmParams, MAX_CHASM_WIDTH, PLANKS_PER_TILE};
 pub use collapse::{CollapseParams, DEFAULT_WARNING_MS, MAX_COLLAPSE_DEPTH, Threat};
 pub use prop::{MAX_PROPS, Prop, PropKind, PropParams};
 pub use river::{
@@ -42,6 +44,8 @@ pub const DETOUR_THRESHOLD: u32 = 100;
 const RIVER_STREAM: u64 = 0x5249_5645_5200_0001;
 /// Likewise for collapses.
 const COLLAPSE_STREAM: u64 = 0x5255_4242_4c45_0001;
+/// And for chasms.
+const CHASM_STREAM: u64 = 0x4348_4153_4d00_0001;
 /// And for props.
 const PROP_STREAM: u64 = 0x5052_4f50_5300_0001;
 
@@ -137,6 +141,8 @@ pub struct MapParams {
     pub pocket_percent: u32,
     /// The underground river, absent by default.
     pub river: RiverParams,
+    /// A chasm across the map, absent by default.
+    pub chasm: ChasmParams,
     /// Large things standing in locations, none by default.
     pub props: PropParams,
     /// Rubble blocking parts of the map, none by default.
@@ -177,6 +183,7 @@ impl Default for MapParams {
             corridor_width: 2,
             pocket_percent: 0,
             river: RiverParams::default(),
+            chasm: ChasmParams::default(),
             props: PropParams::default(),
             collapses: CollapseParams::default(),
         }
@@ -199,6 +206,9 @@ pub struct Map {
     /// Rivers that have given warning and are yet to break in.
     river_threats: Vec<RiverThreat>,
     corridor_width: i32,
+    /// Planks laid so far on chasm tiles not yet bridged.
+    #[serde(default)]
+    planks: BTreeMap<TilePos, u32>,
 }
 
 impl Map {
@@ -219,13 +229,18 @@ impl Map {
             threats: Vec::new(),
             river_threats: Vec::new(),
             corridor_width: params.corridor_width.max(1),
+            planks: BTreeMap::new(),
         };
 
-        // Layers go on in this order: props keep out of the water, and
-        // collapses respect both.
+        // Layers go on in this order: a chasm opens over any water, props
+        // keep out of both, and collapses respect all of them.
         let river_seed = mix(seed ^ RIVER_STREAM);
         if Rng::new(river_seed).chance(params.river.chance_percent) {
             map.add_river(mix(river_seed), &params.river);
+        }
+        let chasm_seed = mix(seed ^ CHASM_STREAM);
+        if Rng::new(chasm_seed).chance(params.chasm.chance_percent) {
+            map.add_chasm(mix(chasm_seed), &params.chasm);
         }
         map.add_props(mix(seed ^ PROP_STREAM), &params.props);
         map.add_collapses(mix(seed ^ COLLAPSE_STREAM), &params.collapses);
@@ -385,6 +400,85 @@ impl Map {
         self.cover(pos).is_some_and(Cover::is_water)
     }
 
+    /// Opens a chasm at once, whatever [ChasmParams::chance_percent] says. Meant
+    /// for setting a map up.
+    pub fn add_chasm(&mut self, seed: u64, params: &ChasmParams) {
+        let landmarks: Vec<TilePos> = self.locations.iter().map(Location::anchor).collect();
+        let bounds = extent(self.tiles.keys().copied());
+        let way_in = self.entrance();
+        chasm::split(seed, params, &self.tiles, bounds, &landmarks, way_in, &mut self.covers);
+        let covers = &self.covers;
+        self.rubble.retain(|pos, _| covers.get(pos) != Some(&Cover::Chasm));
+    }
+
+    /// Whether `pos` is a chasm not yet bridged.
+    pub fn is_chasm(&self, pos: TilePos) -> bool {
+        self.cover(pos) == Some(Cover::Chasm)
+    }
+
+    /// Whether any of the map is chasm not yet bridged.
+    pub fn has_chasm(&self) -> bool {
+        self.covers.values().any(|&cover| cover == Cover::Chasm)
+    }
+
+    /// Lays a plank on the chasm at `pos`, and returns how many more it takes
+    /// to bridge it: none once it is a bridge. `None` if there is no chasm
+    /// there.
+    pub fn lay_plank(&mut self, pos: TilePos) -> Option<u32> {
+        if !self.is_chasm(pos) {
+            return None;
+        }
+        let laid = self.planks.entry(pos).or_insert(0);
+        *laid += 1;
+        let left = PLANKS_PER_TILE.saturating_sub(*laid);
+        if left == 0 {
+            self.planks.remove(&pos);
+            self.covers.insert(pos, Cover::Bridge);
+        }
+        Some(left)
+    }
+
+    /// Planks laid on the chasm at `pos` so far, short of a bridge.
+    pub fn planks_at(&self, pos: TilePos) -> u32 {
+        self.planks.get(&pos).copied().unwrap_or(0)
+    }
+
+    /// Every tile that can be walked to from `start` as things stand, without
+    /// crossing a chasm.
+    pub fn walkable_from(&self, start: TilePos) -> HashSet<TilePos> {
+        let mut seen = HashSet::new();
+        if !self.is_passable(start) {
+            return seen;
+        }
+        seen.insert(start);
+        let mut queue = vec![start];
+        while let Some(pos) = queue.pop() {
+            for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+                let next = pos.offset(dx, dy);
+                if self.is_passable(next) && seen.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The dry floor nearest to `x`, `y` that can be walked to from the way in
+    /// or across a chasm from it, for landing on after a fall.
+    pub fn landing_near(&self, x: f32, y: f32) -> Option<TilePos> {
+        let reachable = self.reachable();
+        self.tiles
+            .keys()
+            .copied()
+            .filter(|&pos| {
+                reachable.contains(&pos) && self.is_passable(pos) && self.cover(pos).is_none()
+            })
+            .min_by(|a, b| {
+                let away = |p: &TilePos| (p.x as f32 - x).hypot(p.y as f32 - y);
+                away(a).total_cmp(&away(b)).then(a.cmp(b))
+            })
+    }
+
     /// Puts a river on notice: no water arrives until [Map::tick] has used up
     /// `warning_ms`. It then runs just as [Map::add_river] would with the same
     /// seed. Returns `None` if it would flood nothing new.
@@ -450,7 +544,10 @@ impl Map {
     /// Whether `pos` can be walked, waded or swum right now: base floor or
     /// water, with no rubble or prop on it.
     pub fn is_passable(&self, pos: TilePos) -> bool {
-        self.is_hollow(pos) && !self.rubble.contains_key(&pos) && !self.has_prop(pos)
+        self.is_hollow(pos)
+            && !self.rubble.contains_key(&pos)
+            && !self.has_prop(pos)
+            && !self.is_chasm(pos)
     }
 
     /// Whether `pos` is anything other than solid rock or the void.
@@ -497,6 +594,8 @@ impl Map {
                     (Some(Cover::Deep), _) => '~',
                     (Some(Cover::Shallow), _) => '-',
                     (Some(Cover::Wet), _) => ',',
+                    (Some(Cover::Chasm), _) => 'v',
+                    (Some(Cover::Bridge), _) => '+',
                     (None, Some(Tile::Room)) => '.',
                     (None, Some(Tile::Corridor)) => '=',
                     (None, None) if walls.contains(&pos) => '#',

@@ -76,6 +76,7 @@ pub(super) fn furnish(map: &mut Map, seed: u64, params: &PropParams) -> u32 {
             let fits = prop.tiles().all(|pos| {
                 map.tiles.get(&pos) == Some(&Tile::Room)
                     && !map.is_water(pos)
+                    && !map.is_chasm(pos)
                     && !map.rubble.contains_key(&pos)
                     && !map.threats.iter().any(|threat| threat.tiles().contains(&pos))
                     // Room around where corridors lead.

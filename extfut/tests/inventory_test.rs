@@ -321,7 +321,8 @@ fn loot_is_scattered_on_dry_floor_away_from_the_way_in() {
         assert_eq!(places(&ground), places(&again));
     }
     assert!(total > 1500, "{total}");
-    assert!(kinds.len() == 12 && kinds.contains("cracked cauldron"), "{kinds:?}");
+    assert!(kinds.len() == 13 && kinds.contains("cracked cauldron"), "{kinds:?}");
+    assert!(kinds.contains("fishing rod"), "rods lie about too: {kinds:?}");
     assert!(kinds.contains("treasure map"), "maps lie about too: {kinds:?}");
 }
 

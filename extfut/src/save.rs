@@ -34,6 +34,9 @@ pub struct SaveGame {
     pub saved_at: u64,
     /// What the map was made from, which the rest of the world goes by too.
     pub seed: i64,
+    /// How many levels down the player is, from 0 at the top.
+    #[serde(default)]
+    pub depth: u32,
     pub map: Map,
     pub player: Player,
     pub horde: Horde,
@@ -60,6 +63,7 @@ impl SaveGame {
             version: SAVE_VERSION,
             saved_at: now(),
             seed,
+            depth: 0,
             map,
             player,
             horde,
@@ -90,7 +94,8 @@ impl SaveGame {
     /// A line telling this save from others, as of `now` (seconds since 1970).
     pub fn summary(&self, now: u64) -> String {
         format!(
-            "Level {}, {} coins, saved {}",
+            "Depth {}, level {}, {} coins, saved {}",
+            self.depth + 1,
             self.player.level(),
             self.player.coins(),
             ago(now.saturating_sub(self.saved_at)),

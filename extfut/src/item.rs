@@ -108,6 +108,8 @@ pub enum Fitting {
     Digger { effort: u32, interval: f32 },
     /// Takes `protection` percent off the damage from blows.
     Armor { slot: Slot, protection: u32 },
+    /// Catches a fish every `interval` seconds of standing still by deep water.
+    Rod { interval: f32 },
 }
 
 // Nothing here is ever NaN, so equality is whole.
@@ -120,6 +122,7 @@ impl Fitting {
             Self::Weapon { .. } => Slot::Weapon,
             Self::Digger { .. } => Slot::Tool,
             Self::Armor { slot, .. } => slot,
+            Self::Rod { .. } => Slot::Tool,
         }
     }
 
@@ -130,6 +133,8 @@ impl Fitting {
             Self::Weapon { attack, speed, reach } => attack as f32 * speed + reach * 0.01,
             Self::Digger { effort, interval } => effort as f32 / interval.max(0.01) + effort as f32 * 0.01,
             Self::Armor { protection, .. } => protection as f32,
+            // Not to be picked over something to dig with.
+            Self::Rod { .. } => 0.0,
         }
     }
 
@@ -145,6 +150,7 @@ impl Fitting {
             Self::Armor { slot, protection } => {
                 format!("{}: stops {protection}%", slot.name().to_lowercase())
             }
+            Self::Rod { interval } => format!("fishing: a catch every {interval} s"),
         }
     }
 }
@@ -249,6 +255,13 @@ impl ItemKind {
         self
     }
 
+    /// The same kind of item, for fishing: a catch every `interval` seconds.
+    pub const fn rod(mut self, interval: f32) -> Self {
+        assert!(interval > 0.0, "a rod must catch something some time");
+        self.fitting = Some(Fitting::Rod { interval });
+        self
+    }
+
     /// The same kind of item, worn on `slot` to take `protection` percent off
     /// the damage from blows.
     pub const fn armor(mut self, slot: Slot, protection: u32) -> Self {
@@ -265,7 +278,7 @@ impl ItemKind {
     pub const fn category(&self) -> Category {
         match self.fitting {
             Some(Fitting::Weapon { .. }) => Category::Weapon,
-            Some(Fitting::Digger { .. }) => Category::Tool,
+            Some(Fitting::Digger { .. } | Fitting::Rod { .. }) => Category::Tool,
             Some(Fitting::Armor { .. }) => Category::Armor,
             None if self.chart => Category::Map,
             None if self.heals > 0 => Category::Food,
@@ -338,6 +351,21 @@ pub const DRIED_MEAT: ItemKind =
 
 pub const IRON_SCRAP: ItemKind =
     ItemKind::new("iron scrap", 3, &[MaterialAmount::new(Material::Iron, 500)]).stacking();
+
+/// What deep water gives up to whoever has the patience; worth more than
+/// meat.
+pub const RAW_FISH: ItemKind =
+    ItemKind::new("raw fish", 4, &[MaterialAmount::new(Material::Meat, 300)])
+        .stacking()
+        .nourishing(15);
+
+/// For fishing in deep water.
+pub const FISHING_ROD: ItemKind = ItemKind::new(
+    "fishing rod",
+    8,
+    &[MaterialAmount::new(Material::Wood, 500), MaterialAmount::new(Material::Leather, 50)],
+)
+.rod(6.0);
 
 pub const PLANK: ItemKind =
     ItemKind::new("plank", 2, &[MaterialAmount::new(Material::Wood, 900)]).stacking();
@@ -426,7 +454,9 @@ pub const WORN_BOOTS: ItemKind =
         .armor(Slot::Feet, 5);
 
 /// Every kind of item there is, for finding one by its name.
-pub const KINDS: [&ItemKind; 23] = [
+pub const KINDS: [&ItemKind; 25] = [
+    &RAW_FISH,
+    &FISHING_ROD,
     &SPOON,
     &RAW_MEAT,
     &DRIED_MEAT,

@@ -176,3 +176,13 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - A new run still uses the seed set in the test options (1 by default), so every new run has the same map. A real game would pick a fresh seed for each.
 - Items are saved by name: renaming an item kind breaks saves that hold it. Old saves of another `SAVE_VERSION` are listed but cannot be taken up; there is no migration.
 - Not yet: a "save and quit" button or menu, a way to delete a run by hand, and the test window's changes (seed, counts) are saved along with the run like anything else.
+
+## Chasms, depths and fishing
+
+- Built: a chasm across the map (like the river, but only on floor), crossed by laying planks (`PLANKS_PER_TILE` each tile, at digging pace) or by walking into it, which costs `FALL_DAMAGE_PERCENT` of the most hit points and lands the player on a new map one depth down, near where they fell. The pack comes along; nothing on the level above does, and there is no way back up.
+- Each depth is its own map from the run's seed; the test window's settings apply to all of them alike. Deeper levels could be harder (more enemies, wider chasms), which is a later decision.
+- Traders arrive only where the player can walk to, and bring `PLANKS_FOR_CHASM` planks wherever a chasm is unbridged.
+- A chasm leaves the floor around the way in, and takes no more than 40% of the floor (narrowed, or left out, if it would): found by the soak test, where a wide one swallowed a small map whole.
+- Walking along a chasm at a slant can take one over the edge, since any step into it counts. If that proves too easy to do by mistake, it could take a firmer push.
+- Fishing: a rod in the tool place, standing still within reach of deep water; a raw fish every so many seconds (`Fitting::Rod { interval }`). Raw fish is food worth twice raw meat. No bait, fish kinds or luck yet. Rod and digging tool share the tool place, so fishing means taking the shovel off.
+- Partly bridged tiles show as planks a little below the floor; there is no count shown on them beyond the text that floats up.
