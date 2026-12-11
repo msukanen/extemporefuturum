@@ -4,7 +4,7 @@ use extfut::ground::Ground;
 use extfut::hoard::Hoards;
 use extfut::item::{FISHING_ROD, PLANK, RAW_FISH, RAW_MEAT};
 use extfut::map::{ChasmParams, Cover, Map, MapParams, PLANKS_PER_TILE, RiverParams, TilePos};
-use extfut::player::{FALL_DAMAGE_PERCENT, Fished, Laid, PLAYER_STATS, Player};
+use extfut::player::{Edge, FALL_DAMAGE_PERCENT, Fished, Laid, PLAYER_STATS, Player, TEETER_SECONDS};
 use extfut::save::SaveGame;
 use extfut::trade::{PLANKS_FOR_CHASM, Visits};
 
@@ -326,4 +326,52 @@ fn even_a_wide_chasm_on_a_small_map_leaves_somewhere_to_stand() {
         landed.move_to(landing);
         assert!(landed.fits(&map), "seed {seed}: landed in rock at {landing:?}");
     }
+}
+
+/// A player walked right up to the chasm's edge, and the way into it.
+fn at_the_brink() -> (Map, Player, (f32, f32)) {
+    let (map, stand, _, (dx, dy)) = at_the_edge();
+    let mut player = Player::at(stand);
+    let way = (dx as f32, dy as f32);
+    for _ in 0..30 {
+        if player.steps_into_chasm(&map, way.0, way.1) {
+            break;
+        }
+        player.walk(&map, way.0, way.1, 0.02);
+    }
+    assert!(player.steps_into_chasm(&map, way.0, way.1));
+    (map, player, way)
+}
+
+#[test]
+fn pushing_at_the_edge_teeters_before_going_over() {
+    let (map, mut player, (dx, dy)) = at_the_brink();
+    let frame = TEETER_SECONDS / 10.0;
+    let mut frames = 0;
+    let over = loop {
+        frames += 1;
+        match player.press_at_edge(&map, dx, dy, frame) {
+            Edge::Teetering { left } => assert!(left > 0.0 && left <= TEETER_SECONDS),
+            Edge::Over => break frames,
+            Edge::Safe => panic!("walking into the chasm is not safe"),
+        }
+        assert!(frames < 100);
+    };
+    assert!((9..=11).contains(&over), "went over after {over} frames, not about 10");
+}
+
+#[test]
+fn stepping_back_in_time_steadies_the_player() {
+    let (map, mut player, (dx, dy)) = at_the_brink();
+    let most = TEETER_SECONDS * 0.8;
+    // Most of the way to going over, then a step back, then most of it again.
+    for _ in 0..3 {
+        assert!(matches!(player.press_at_edge(&map, dx, dy, most), Edge::Teetering { .. }));
+        assert_eq!(player.press_at_edge(&map, -dx, -dy, 0.01), Edge::Safe);
+    }
+    // Standing still counts as stepping back.
+    assert!(matches!(player.press_at_edge(&map, dx, dy, most), Edge::Teetering { .. }));
+    assert_eq!(player.press_at_edge(&map, 0.0, 0.0, 0.01), Edge::Safe);
+    assert!(matches!(player.press_at_edge(&map, dx, dy, most), Edge::Teetering { .. }));
+    assert_eq!(player.press_at_edge(&map, dx, dy, most), Edge::Over);
 }

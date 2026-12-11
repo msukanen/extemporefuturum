@@ -40,7 +40,7 @@ use crate::item::Slot;
 use crate::load_window::{Choice, LoadWindow, Offer};
 use crate::save::{self, SaveGame};
 use crate::player::{
-    Dug, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used,
+    Dug, Edge, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used,
 };
 use crate::rng::mix;
 use crate::strength::{MAX_STRENGTH, give_way};
@@ -129,6 +129,9 @@ const CHASM_DROP: f32 = 3.0;
 /// map: how wide it is, and how far its face reaches down into the chasm.
 const RIM_WIDTH: f32 = 0.14;
 const RIM_DROP: f32 = 1.2;
+/// How far, in radians, and how fast the player sways while teetering.
+const TEETER_LEAN: f32 = 0.22;
+const TEETER_WOBBLE_SPEED: f64 = 22.0;
 /// Planks the test window hands out at a time.
 const PLANKS_GIVEN: u32 = 6;
 /// Hoards the preview buries to begin with.
@@ -400,6 +403,8 @@ pub struct MapView {
     /// How far the player is through the wait for a bite, in percent, while
     /// fishing.
     fishing: Option<u32>,
+    /// Whether the player is teetering at a chasm's edge.
+    teetering: bool,
     /// A way to walk as if keys were held, for scripts, which cannot press
     /// keys that a window out of focus will heed.
     held_heading: (f32, f32),
@@ -564,6 +569,7 @@ impl INode3D for MapView {
             depth: 0,
             fishing: None,
             held_heading: (0.0, 0.0),
+            teetering: false,
             wet_margin: defaults.river.wet_margin,
             collapse_count: 4,
             collapse_depth: defaults.collapses.depth,
@@ -705,14 +711,14 @@ impl INode3D for MapView {
         if self.touch.as_ref().is_some_and(|touch| touch.fingers_on_world() >= 2) {
             self.digging = false;
         }
-        // Walking at a chasm's edge goes over it.
-        let over_edge = match (self.player.as_ref(), self.map.as_ref()) {
-            (Some(player), Some(map)) => player.steps_into_chasm(map, heading.0, heading.1),
-            _ => false,
+        // Walking at a chasm's edge has the player teeter, and then go over.
+        let edge = match (self.player.as_mut(), self.map.as_ref()) {
+            (Some(player), Some(map)) => {
+                player.press_at_edge(map, heading.0, heading.1, delta as f32)
+            }
+            _ => Edge::Safe,
         };
-        if over_edge {
-            self.fall_into_chasm();
-        }
+        self.teeter(edge);
         // The others take part in the player's walking, being in the way of it.
         let (mut blows, mut pickups, mut changed) = (Vec::new(), Vec::new(), false);
         // The level the player climbed to this frame, if they did.
@@ -1175,6 +1181,12 @@ impl MapView {
     pub fn hold_heading(&mut self, dx: f32, dy: f32) {
         let finite = |n: f32| if n.is_finite() { n.clamp(-1.0, 1.0) } else { 0.0 };
         self.held_heading = (finite(dx), finite(dy));
+    }
+
+    /// Whether the player is teetering at a chasm's edge.
+    #[func]
+    pub fn is_teetering(&self) -> bool {
+        self.teetering
     }
 
     /// How many levels down the player is, from 0 at the top.
@@ -2736,6 +2748,27 @@ impl MapView {
         self.save_run();
     }
 
+    /// Shows the player teetering at a chasm's edge, with a quiet word when it
+    /// begins, or has them fall once they go over.
+    fn teeter(&mut self, edge: Edge) {
+        match edge {
+            Edge::Safe => self.teetering = false,
+            Edge::Teetering { .. } => {
+                if !self.teetering
+                    && let Some(player) = self.player.as_ref()
+                {
+                    let at = player.position();
+                    self.float(at, "careful!", Color::from_rgb(1.0, 0.8, 0.4), 44);
+                }
+                self.teetering = true;
+            }
+            Edge::Over => {
+                self.teetering = false;
+                self.fall_into_chasm();
+            }
+        }
+    }
+
     /// Lets the player fish, if they stand still by deep water with a rod,
     /// and shows what bites.
     fn go_fishing(&mut self, still: bool, seconds: f32) {
@@ -3136,6 +3169,9 @@ impl MapView {
         if let Some(avatar) = self.avatar.as_mut() {
             let height = PLAYER_HEIGHT / 2.0 - sink(player.tile());
             avatar.set_position(Vector3::new(x, height, y));
+            // A wobble while teetering at an edge.
+            let wobble = if self.teetering { (self.clock * TEETER_WOBBLE_SPEED).sin() as f32 } else { 0.0 };
+            avatar.set_rotation(Vector3::new(wobble * TEETER_LEAN, 0.0, wobble * TEETER_LEAN));
             avatar.set_visible(player.is_alive());
         }
         if let Some(ring) = self.reach_ring.as_mut() {

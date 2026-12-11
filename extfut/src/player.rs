@@ -38,6 +38,8 @@ pub const ATTACK_PER_LEVEL: u32 = 1;
 pub const FALL_DAMAGE_PERCENT: u32 = 35;
 /// How far from the edge of the body deep water may be for fishing in it.
 pub const FISHING_REACH: f32 = 1.0;
+/// How long one may push at a chasm's edge, teetering, before going over.
+pub const TEETER_SECONDS: f32 = 0.6;
 /// How close to a chasm the body must come, beyond touching, to go over the
 /// edge when walking at it.
 const EDGE: f32 = 0.05;
@@ -59,6 +61,17 @@ pub enum Laid {
     Nothing,
     /// The dead build nothing.
     Dead,
+}
+
+/// Where walking leaves somebody with regard to the edge of a chasm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edge {
+    /// Not walking into one.
+    Safe,
+    /// Pushing at the edge; this many seconds more and they go over.
+    Teetering { left: f32 },
+    /// Over the edge: they fall.
+    Over,
 }
 
 /// What came of a spell of fishing.
@@ -126,6 +139,9 @@ pub struct Player {
     /// Seconds spent fishing since the last catch.
     #[serde(default)]
     fishing: f32,
+    /// Seconds spent pushing at a chasm's edge without a break.
+    #[serde(skip)]
+    teetering: f32,
 }
 
 impl Player {
@@ -144,6 +160,7 @@ impl Player {
             strain: 0.0,
             dig_wait: 0.0,
             fishing: 0.0,
+            teetering: 0.0,
         }
     }
 
@@ -377,6 +394,24 @@ impl Player {
         map.is_chasm(pos) && self.body.distance_to(pos) <= ahead
     }
 
+    /// Lets `seconds` of walking towards `dx`, `dy` go by with regard to the
+    /// edge of a chasm: walking into one has them teeter at the edge, and
+    /// only after [TEETER_SECONDS] of it do they go over. Walking any other way,
+    /// or not at all, steadies them at once.
+    pub fn press_at_edge(&mut self, map: &Map, dx: f32, dy: f32, seconds: f32) -> Edge {
+        if !self.steps_into_chasm(map, dx, dy) || !seconds.is_finite() {
+            self.teetering = 0.0;
+            return Edge::Safe;
+        }
+        self.teetering += seconds.max(0.0);
+        if self.teetering >= TEETER_SECONDS {
+            self.teetering = 0.0;
+            Edge::Over
+        } else {
+            Edge::Teetering { left: TEETER_SECONDS - self.teetering }
+        }
+    }
+
     /// Takes the harm of a fall into a chasm, and returns how much that was.
     /// Where they land is for whoever has the say over the map.
     pub fn fall(&mut self) -> u32 {
@@ -388,6 +423,7 @@ impl Player {
         let before = self.hit_points();
         self.hurt(damage);
         self.fishing = 0.0;
+        self.teetering = 0.0;
         before - self.hit_points()
     }
 

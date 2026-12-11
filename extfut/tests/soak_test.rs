@@ -19,7 +19,7 @@ use extfut::map::{
     MapParams, RiverParams,
 };
 use extfut::map::PropParams;
-use extfut::player::Player;
+use extfut::player::{Edge, Player};
 use extfut::rng::{Rng, mix};
 use extfut::save::SaveGame;
 use extfut::trade::Visits;
@@ -124,7 +124,7 @@ fn play(seed: u64, params: &MapParams) {
             map.threaten_river(rng.next_u64(), &params.river, 2000);
         }
         // Over the edge of a chasm, and down to a new level, landing near.
-        if player.steps_into_chasm(&map, heading.0, heading.1) {
+        if player.press_at_edge(&map, heading.0, heading.1, FRAME) == Edge::Over {
             player.fall();
             if player.is_alive() {
                 depth += 1;

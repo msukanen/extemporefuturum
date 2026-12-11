@@ -149,7 +149,7 @@ yet.
 | Coins and a bright chime | A hoard comes up | `Hoards::take_spoils()`, `MapView::unearthed()` | built |
 | Hammer on wood | A plank laid on a chasm, a fuller knock when the bridge is done | `Laid::Plank`, `Laid::Bridged` | built |
 | A yell fading down, then a thud | Falling into a chasm, and landing below | `Player::fall()`, `MapView::fall_into_chasm()` | built |
-| Gravel trickling over an edge | Standing at a chasm's edge (a warning before a misstep) | `Player::steps_into_chasm` from close by | suggested |
+| Gravel trickling over an edge | Teetering at a chasm's edge, a moment before going over | `Edge::Teetering` from `Player::press_at_edge` | built |
 | Line cast, a plop | Starting to fish | `Fished::Waiting` after `Fished::Not` | built |
 | Splash and a flapping fish | A catch | `Fished::Caught` | built |
 

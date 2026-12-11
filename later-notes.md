@@ -183,6 +183,6 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Each depth is its own map from the run's seed; the test window's settings apply to all of them alike. Deeper levels could be harder (more enemies, wider chasms), which is a later decision.
 - Traders arrive only where the player can walk to, and bring `PLANKS_FOR_CHASM` planks wherever a chasm is unbridged.
 - A chasm leaves the floor around the way in, and takes no more than 40% of the floor (narrowed, or left out, if it would): found by the soak test, where a wide one swallowed a small map whole.
-- Walking along a chasm at a slant can take one over the edge, since any step into it counts. If that proves too easy to do by mistake, it could take a firmer push.
+- Walking into a chasm first has the player teeter at the edge (a sway and a quiet "careful!") for `TEETER_SECONDS`; stepping back or stopping in that time saves them. Walking along an edge at a slant counts as walking into it, so it teeters too.
 - Fishing: a rod in the tool place, standing still within reach of deep water; a raw fish every so many seconds (`Fitting::Rod { interval }`). Raw fish is food worth twice raw meat. No bait, fish kinds or luck yet. Rod and digging tool share the tool place, so fishing means taking the shovel off.
 - Partly bridged tiles show as planks a little below the floor; there is no count shown on them beyond the text that floats up.
