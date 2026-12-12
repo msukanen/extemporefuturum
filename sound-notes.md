@@ -155,6 +155,7 @@ yet.
 | Hollow echo from behind a wall | Fighting close to a hidden room; replaces or joins the text "There's a secret nearby" | `MapView::go_seeking()`, `clue` | planned |
 | Stone grinding open, then a small fanfare | A secret room is found | `MapView::open_secret()` | built |
 | Knuckles tapping along a wall | A search under way | `Searching::Busy` | built |
+| Steps on stone stairs, climbing or descending | Taking the stairs to another level | `MapView::climb` | built |
 
 ## General thoughts
 

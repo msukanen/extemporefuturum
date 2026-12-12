@@ -7,6 +7,7 @@
 //! `SOAK_BASE` picks the run of seeds, which otherwise comes from the clock.
 //! A failure prints the seed and parameters to try again with.
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use extfut::critter::Flock;
@@ -16,12 +17,12 @@ use extfut::hoard::Hoards;
 use extfut::item::{FISHING_ROD, PLANK, Slot};
 use extfut::map::{
     ChasmParams, CollapseParams, MAX_CHASM_WIDTH, MAX_COLLAPSE_DEPTH, MAX_RIVER_WIDTH, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map,
-    MapParams, RiverParams, SecretParams,
+    MapParams, RiverParams, SecretParams, StairParams, Way,
 };
 use extfut::map::PropParams;
 use extfut::player::{Edge, Player, SEARCH_REACH, Searching};
 use extfut::rng::{Rng, mix};
-use extfut::save::SaveGame;
+use extfut::save::{Level, SaveGame};
 use extfut::trade::Visits;
 
 /// Frame length, and how long each world is played.
@@ -36,6 +37,7 @@ fn env_u64(name: &str) -> Option<u64> {
 fn random_params(rng: &mut Rng) -> MapParams {
     MapParams {
         secrets: SecretParams { count: rng.range(0, 4) as u32 },
+        stairs: StairParams { up: rng.chance(50), down: true },
         locations: rng.range(1, 24) as u32,
         twisting_percent: rng.range(0, 100) as u32,
         twist_noise: rng.range(0, MAX_TWIST_NOISE as i32) as u32,
@@ -67,16 +69,6 @@ fn check_positions(what: &str, positions: impl Iterator<Item = (f32, f32)>) {
     }
 }
 
-/// Everything on one level but the player.
-struct Level {
-    map: Map,
-    horde: Horde,
-    flock: Flock,
-    ground: Ground,
-    hoards: Hoards,
-    visits: Visits,
-}
-
 fn level(seed: u64, params: &MapParams, rng: &mut Rng) -> Level {
     let map = Map::generate(seed, params);
     Level {
@@ -101,7 +93,8 @@ fn play(seed: u64, params: &MapParams) {
         player.pick_up(&PLANK, 8);
         player.pick_up(&FISHING_ROD, 1);
     }
-    let mut depth = 0u64;
+    let mut depth = 0u32;
+    let mut others: BTreeMap<u32, Level> = BTreeMap::new();
     let mut heading = (0.0, 0.0);
     let frames = (SECONDS / FRAME) as u32;
     let saved_at = frames / 2;
@@ -124,17 +117,47 @@ fn play(seed: u64, params: &MapParams) {
         if frame == 900 {
             map.threaten_river(rng.next_u64(), &params.river, 2000);
         }
-        // Over the edge of a chasm, and down to a new level, landing near.
+        // Over the edge of a chasm, or down or up the stairs, to another level,
+        // which is as it was left if it has been visited.
+        let mut way = None;
         if player.press_at_edge(&map, heading.0, heading.1, FRAME) == Edge::Over {
             player.fall();
             if player.is_alive() {
-                depth += 1;
-                let below = mix(seed ^ depth.wrapping_mul(0x9e37));
-                Level { map, horde, flock, ground, hoards, visits } = level(below, params, &mut rng);
+                way = Some(None);
+            }
+        } else if let Some(stairs) = player.step_on_stairs(&map) {
+            way = Some(Some(stairs));
+        }
+        // The bot seldom finds its way to stairs by itself.
+        if way.is_none() && frame % 400 == 399 {
+            let stairs = if rng.chance(50) { map.stairs_up() } else { map.stairs_down() };
+            if let Some(spot) = stairs {
+                way = Some(map.stair_at(spot));
+            }
+        }
+        if let Some(way) = way {
+            let to = match way {
+                Some(Way::Up) => depth.saturating_sub(1),
+                _ => depth + 1,
+            };
+            if to != depth {
+                others.insert(depth, Level { map, horde, flock, ground, hoards, visits });
+                depth = to;
+                Level { map, horde, flock, ground, hoards, visits } =
+                    others.remove(&depth).unwrap_or_else(|| {
+                        let mut with = *params;
+                        with.stairs.up = depth > 0;
+                        level(mix(seed ^ u64::from(depth).wrapping_mul(0x9e37)), &with, &mut rng)
+                    });
                 let (x, y) = player.position();
-                let spot = map.landing_near(x, y).unwrap_or_else(|| Player::spawn(&map).tile());
-                player.move_to(spot);
-                assert!(player.fits(&map), "landed in rock at {spot:?}");
+                let spot = match way {
+                    Some(Way::Down) => map.stairs_up(),
+                    Some(Way::Up) => map.stairs_down(),
+                    None => map.landing_near(x, y),
+                }
+                .unwrap_or_else(|| Player::spawn(&map).tile());
+                player.arrive(&map, spot);
+                assert!(player.fits(&map), "came out in rock at {spot:?}");
             }
         }
         let happened = map.tick((FRAME * 1000.0) as u32);
@@ -231,6 +254,8 @@ fn play(seed: u64, params: &MapParams) {
         if frame == saved_at {
             let save =
                 SaveGame::new(0, map.clone(), player.clone(), horde.clone(), flock.clone(), ground.clone(), hoards.clone(), visits.clone());
+            let mut save = save;
+            save.others.clone_from(&others);
             let back = SaveGame::from_json(&save.to_json()).expect("the save reads back");
             assert_eq!(back.to_json(), save.to_json(), "the save does not read back the same");
         }

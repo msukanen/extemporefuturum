@@ -8,7 +8,7 @@ use extfut::hoard::Hoards;
 use extfut::item::{KINDS, SHOVEL, TREASURE_MAP, kind_named};
 use extfut::map::{CollapseParams, Map, MapParams, RiverParams, TilePos};
 use extfut::player::Player;
-use extfut::save::{self, SAVE_VERSION, SaveGame, ago};
+use extfut::save::{self, Level, SAVE_VERSION, SaveGame, ago};
 use extfut::trade::Visits;
 
 /// A whole world with a bit of everything in it.
@@ -134,4 +134,25 @@ fn how_long_ago_reads_naturally() {
     assert_eq!(ago(60), "1 minute ago");
     assert_eq!(ago(7_200), "2 hours ago");
     assert_eq!(ago(86_400 * 3), "3 days ago");
+}
+
+#[test]
+fn levels_left_behind_are_saved_with_the_run() {
+    let mut save = world(13);
+    let other = world(14);
+    save.others.insert(
+        3,
+        Level {
+            map: other.map,
+            horde: other.horde,
+            flock: other.flock,
+            ground: other.ground,
+            hoards: other.hoards,
+            visits: other.visits,
+        },
+    );
+    let text = save.to_json();
+    let back = SaveGame::from_json(&text).expect("it reads back");
+    assert_eq!(back.to_json(), text);
+    assert_eq!(back.others[&3].map, save.others[&3].map);
 }

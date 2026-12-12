@@ -81,6 +81,7 @@ pub(super) fn furnish(map: &mut Map, seed: u64, params: &PropParams) -> u32 {
                     && !map.threats.iter().any(|threat| threat.tiles().contains(&pos))
                     // Room around where corridors lead.
                     && !anchors.iter().any(|&anchor| neighbourhood(anchor, 1).any(|p| p == pos))
+                    && neighbourhood(pos, 1).all(|near| map.stair_at(near).is_none())
                     // A free tile between one prop and the next.
                     && neighbourhood(pos, 1).all(|near| !map.prop_tiles.contains(&near))
             });

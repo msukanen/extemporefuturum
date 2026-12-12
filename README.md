@@ -12,6 +12,7 @@ What's in so far:
 - maps of rooms and corridors, with underground rivers, cave-ins, props and
   rubble to dig through
 - chasms, bridged with planks or fallen into, which takes you one depth down
+- stairs between depths, with each level kept as you left it
 - enemies to fight, critters to hunt, loot lying about, and equipment to wear
 - treasure maps and buried hoards, a trader who drops by, and fishing
 - secret rooms behind ordinary-looking walls, and a skill for searching

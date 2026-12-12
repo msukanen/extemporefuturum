@@ -11,6 +11,7 @@ mod prop;
 mod river;
 mod secret;
 mod shape;
+mod stairs;
 mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -27,6 +28,8 @@ pub use shape::Shape;
 use crate::rng::{Rng, mix};
 use corridor::{StepCost, detours, erase_loops, route};
 use grid::Grid;
+use stairs::Stairs;
+pub use stairs::{StairParams, Way};
 use trim::trim;
 
 /// Most locations a single map can hold.
@@ -153,6 +156,8 @@ pub struct MapParams {
     pub collapses: CollapseParams,
     /// Rooms hidden behind the walls, none by default.
     pub secrets: SecretParams,
+    /// The ways to other levels to build.
+    pub stairs: StairParams,
 }
 
 /// What came about during a [Map::tick].
@@ -193,6 +198,7 @@ impl Default for MapParams {
             props: PropParams::default(),
             collapses: CollapseParams::default(),
             secrets: SecretParams::default(),
+            stairs: StairParams::default(),
         }
     }
 }
@@ -219,6 +225,9 @@ pub struct Map {
     /// Rooms behind the walls, hidden and found.
     #[serde(default)]
     secrets: Vec<Secret>,
+    /// The ways to the levels above and below.
+    #[serde(default)]
+    stairs: Stairs,
 }
 
 impl Map {
@@ -241,6 +250,7 @@ impl Map {
             corridor_width: params.corridor_width.max(1),
             planks: BTreeMap::new(),
             secrets: Vec::new(),
+            stairs: Stairs::default(),
         };
 
         // Layers go on in this order: a chasm opens over any water, props
@@ -253,6 +263,7 @@ impl Map {
         if Rng::new(chasm_seed).chance(params.chasm.chance_percent) {
             map.add_chasm(mix(chasm_seed), &params.chasm);
         }
+        map.add_stairs(&params.stairs);
         map.add_props(mix(seed ^ PROP_STREAM), &params.props);
         map.add_collapses(mix(seed ^ COLLAPSE_STREAM), &params.collapses);
         secret::hide(&mut map, mix(seed ^ SECRET_STREAM), &params.secrets);
@@ -272,6 +283,30 @@ impl Map {
     /// Opens up secret room number `index`. Returns whether it was hidden.
     pub fn open_secret(&mut self, index: usize) -> bool {
         secret::open(self, index)
+    }
+
+    /// Builds the stairs asked for that the map does not have yet.
+    pub fn add_stairs(&mut self, params: &StairParams) {
+        stairs::build(self, params);
+    }
+
+    /// Where the way to the level above is, if there is one.
+    pub fn stairs_up(&self) -> Option<TilePos> {
+        self.stairs.up
+    }
+
+    /// Where the way to the level below is, if there is one.
+    pub fn stairs_down(&self) -> Option<TilePos> {
+        self.stairs.down
+    }
+
+    /// Which way the stairs at `pos` lead, if there are any there.
+    pub fn stair_at(&self, pos: TilePos) -> Option<Way> {
+        if self.stairs.up == Some(pos) {
+            Some(Way::Up)
+        } else {
+            (self.stairs.down == Some(pos)).then_some(Way::Down)
+        }
     }
 
     /// Stands up to `params.count` more props on location floors and returns how
@@ -421,6 +456,9 @@ impl Map {
         let landmarks: Vec<TilePos> = self.locations.iter().map(Location::anchor).collect();
         let bounds = extent(self.tiles.keys().copied());
         river::flood(seed, params, &self.tiles, bounds, &landmarks, covers);
+        for spot in [self.stairs.up, self.stairs.down].iter().flatten() {
+            covers.remove(spot);
+        }
     }
 
     fn is_water(&self, pos: TilePos) -> bool {
@@ -434,6 +472,9 @@ impl Map {
         let bounds = extent(self.tiles.keys().copied());
         let way_in = self.entrance();
         chasm::split(seed, params, &self.tiles, bounds, &landmarks, way_in, &mut self.covers);
+        for spot in [self.stairs.up, self.stairs.down].iter().flatten() {
+            self.covers.remove(spot);
+        }
         let covers = &self.covers;
         self.rubble.retain(|pos, _| covers.get(pos) != Some(&Cover::Chasm));
     }
@@ -498,7 +539,10 @@ impl Map {
             .keys()
             .copied()
             .filter(|&pos| {
-                reachable.contains(&pos) && self.is_passable(pos) && self.cover(pos).is_none()
+                reachable.contains(&pos)
+                    && self.is_passable(pos)
+                    && self.cover(pos).is_none()
+                    && self.stair_at(pos).is_none()
             })
             .min_by(|a, b| {
                 let away = |p: &TilePos| (p.x as f32 - x).hypot(p.y as f32 - y);

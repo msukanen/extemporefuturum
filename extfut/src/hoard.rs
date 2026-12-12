@@ -114,6 +114,7 @@ impl Hoards {
                     && map.cover(*pos).is_none()
                     && map.rubble(*pos).is_none()
                     && !map.has_prop(*pos)
+                    && map.stair_at(*pos).is_none()
             })
             .collect();
         // The map's own order says nothing, and a seed must keep its places.

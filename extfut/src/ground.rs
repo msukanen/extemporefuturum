@@ -85,6 +85,7 @@ impl Ground {
             .filter(|&pos| {
                 map.is_passable(pos)
                     && map.cover(pos).is_none()
+                    && map.stair_at(pos).is_none()
                     && pos.x.abs_diff(way_in.x).max(pos.y.abs_diff(way_in.y)) > 1
             })
             .collect();

@@ -4,6 +4,7 @@
 //! has a file of its own; saving writes over it, so there is no going back to
 //! an earlier point. Files go in one folder, named `run-N.json`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,20 @@ pub struct SaveGame {
     pub ground: Ground,
     pub hoards: Hoards,
     pub visits: Visits,
+    /// The other levels the player has been on, as they were left, by depth.
+    #[serde(default)]
+    pub others: BTreeMap<u32, Level>,
+}
+
+/// A level the player is not on: everything there but them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Level {
+    pub map: Map,
+    pub horde: Horde,
+    pub flock: Flock,
+    pub ground: Ground,
+    pub hoards: Hoards,
+    pub visits: Visits,
 }
 
 impl SaveGame {
@@ -71,6 +86,7 @@ impl SaveGame {
             ground,
             hoards,
             visits,
+            others: BTreeMap::new(),
         }
     }
 

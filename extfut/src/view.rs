@@ -34,11 +34,11 @@ use crate::item::{FISHING_ROD, ItemKind, Material as Stuff, PLANK, TREASURE_MAP}
 use crate::map::{
     ChasmParams, CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, MAX_CHASM_WIDTH, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
     MAX_PROPS, MAX_SECRETS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, SecretParams, MapParams, Prop, PropKind, PropParams,
-    RiverParams, Tile, TilePos,
+    RiverParams, StairParams, Tile, TilePos, Way,
 };
 use crate::item::Slot;
 use crate::load_window::{Choice, LoadWindow, Offer};
-use crate::save::{self, SaveGame};
+use crate::save::{self, Level, SaveGame};
 use crate::player::{
     Dug, Edge, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Searching, Used,
 };
@@ -127,6 +127,9 @@ const DEPTH_STREAM: u64 = 0x4445_4550_4552_0001;
 const CHASM_DROP: f32 = 3.0;
 /// The pale lip along a chasm's edge, which tells it from the dark beyond the
 /// map: how wide it is, and how far its face reaches down into the chasm.
+/// How many steps a flight of stairs shows, and how high each is.
+const STAIR_STEPS: u32 = 4;
+const STAIR_RISE: f32 = 0.16;
 const RIM_WIDTH: f32 = 0.14;
 const RIM_DROP: f32 = 1.2;
 /// How far, in radians, and how fast the player sways while teetering.
@@ -425,6 +428,8 @@ pub struct MapView {
     /// How many levels down the player is, from 0 at the top. Each is a map
     /// of its own, made from the seed and this.
     depth: u32,
+    /// The other levels of the run that have been visited, by depth.
+    levels: BTreeMap<u32, Level>,
     /// How far the player is through the wait for a bite, in percent, while
     /// fishing.
     fishing: Option<u32>,
@@ -595,6 +600,7 @@ impl INode3D for MapView {
             searching: None,
             clue_wait: 0.0,
             depth: 0,
+            levels: BTreeMap::new(),
             fishing: None,
             held_heading: (0.0, 0.0),
             teetering: false,
@@ -769,6 +775,21 @@ impl INode3D for MapView {
             pickups = self.ground.collect(map, player);
         }
         self.show_exertion(swimming);
+        let stairs = match (self.player.as_mut(), self.map.as_ref()) {
+            (Some(player), Some(map)) => player.step_on_stairs(map),
+            _ => None,
+        };
+        if let Some(way) = stairs {
+            // What happened this frame belongs to the level being left.
+            self.show_blows(&blows);
+            self.show_experience(&blows, climbed);
+            self.show_pickups(&pickups);
+            if changed || pickups.iter().any(|pickup| pickup.taken > 0) {
+                self.sync_items();
+            }
+            self.climb(way);
+            return;
+        }
         let still = heading == (0.0, 0.0) && !self.attacking;
         self.go_fishing(still, delta as f32);
         self.go_seeking(heading, still, !blows.is_empty(), delta as f32);
@@ -1271,6 +1292,18 @@ impl MapView {
         self.teetering
     }
 
+    /// Where the way up is, if there is one.
+    #[func]
+    pub fn stairs_up(&self) -> Array<Vector2i> {
+        self.map.as_ref().and_then(Map::stairs_up).map(|p| Vector2i::new(p.x, p.y)).into_iter().collect()
+    }
+
+    /// Where the way down is, if there is one.
+    #[func]
+    pub fn stairs_down(&self) -> Array<Vector2i> {
+        self.map.as_ref().and_then(Map::stairs_down).map(|p| Vector2i::new(p.x, p.y)).into_iter().collect()
+    }
+
     /// How many levels down the player is, from 0 at the top.
     #[func]
     pub fn depth(&self) -> i64 {
@@ -1762,6 +1795,7 @@ impl MapView {
         let Some(map) = self.map.as_ref() else {
             return;
         };
+        self.levels.clear();
         let mut player = Player::spawn(map);
         player.set_strength(self.player_strength);
         self.player = Some(player);
@@ -1984,6 +2018,7 @@ impl MapView {
                 may_cut_off: self.may_cut_off,
             },
             secrets: SecretParams { count: self.secret_rooms.min(MAX_SECRETS) },
+            stairs: StairParams { up: self.depth > 0, down: true },
         }
     }
 
@@ -2377,24 +2412,26 @@ impl MapView {
     /// Generates the map afresh and draws it. The player stays put if the spot
     /// is still open, and otherwise goes back to the way in.
     fn rebuild(&mut self) {
-        self.rebuild_with(false);
+        // What has been changed goes for every level.
+        self.levels.clear();
+        self.rebuild_with(None);
     }
 
-    /// [MapView::rebuild], with the player `landing` from a fall: where they
-    /// come down depends on where they went over, and they keep what they had.
-    fn rebuild_with(&mut self, landing: bool) {
+    /// Makes the level anew. With the player arriving from another, they keep
+    /// what they had, and where they come to depends on how.
+    fn rebuild_with(&mut self, arrival: Option<Arrival>) {
         let map = Map::generate(self.level_seed(), &self.params());
         self.bounds = map.bounds();
-        let mut player = match self.player.take().filter(Player::is_alive) {
-            Some(mut player) if landing => {
-                let (x, y) = player.position();
-                let spot = map.landing_near(x, y).unwrap_or_else(|| Player::spawn(&map).tile());
-                player.move_to(spot);
+        let mut player = match (self.player.take().filter(Player::is_alive), arrival) {
+            (Some(mut player), Some(arrival)) => {
+                let spot = arrival.spot(&map, &player);
+                player.arrive(&map, spot);
                 player
             }
-            Some(player) if player.fits(&map) => player,
+            (Some(player), None) if player.fits(&map) => player,
             _ => Player::spawn(&map),
         };
+        player.settle(&map);
         player.set_strength(self.player_strength);
         self.player = Some(player);
         self.map = Some(map);
@@ -2420,6 +2457,7 @@ impl MapView {
         let floor = |kind: Tile| -> Vec<TilePos> {
             map.tiles()
                 .filter(|&(pos, tile)| tile == kind && map.cover(pos).is_none())
+                .filter(|&(pos, _)| map.stair_at(pos).is_none())
                 .map(|(pos, _)| pos)
                 .collect()
         };
@@ -2440,6 +2478,12 @@ impl MapView {
         holder.add_child(&batch(&open, FLOOR_DEPTH, -CHASM_DROP, Color::from_rgb(0.05, 0.04, 0.04)));
         holder.add_child(&batch(&planked, 0.1, -0.35, Color::from_rgb(0.42, 0.29, 0.16)));
         holder.add_child(&chasm_rims(&map));
+        if let Some(spot) = map.stairs_up() {
+            holder.add_child(&stairs_up_figure(spot));
+        }
+        if let Some(spot) = map.stairs_down() {
+            holder.add_child(&stairs_down_figure(spot));
+        }
         let bridges = covered(Cover::Bridge);
         holder.add_child(&batch(&bridges, FLOOR_DEPTH, -FLOOR_DEPTH / 2.0, Color::from_rgb(0.62, 0.44, 0.24)));
         for (tiles, color) in [
@@ -2505,6 +2549,7 @@ impl MapView {
                  I, then Enter on a treasure map: read it\n\
                  E: search the walls around for secret rooms (costs stamina)\n\
                  Left click (hold) a chasm, with planks: bridge it; walk into it: fall to the next depth\n\
+                 Walk onto stairs to go down or up a level\n\
                  Stand still by deep water with a fishing rod: fish",
                 self.seed,
                 map.locations().len(),
@@ -2697,11 +2742,13 @@ impl MapView {
 
     /// Puts the world as it was saved in place of what is there.
     fn take_up(&mut self, save: SaveGame, path: PathBuf) {
-        let SaveGame { seed, depth, map, player, horde, flock, ground, hoards, visits, .. } = save;
+        let SaveGame { seed, depth, map, player, horde, flock, ground, hoards, visits, others, .. } =
+            save;
         self.close_trade();
         self.inventory_open = false;
         self.seed = seed;
         self.depth = depth;
+        self.levels = others;
         self.player_strength = player.strength();
         self.bounds = map.bounds();
         self.map = Some(map);
@@ -2711,6 +2758,14 @@ impl MapView {
         self.ground = ground;
         self.hoards = hoards;
         self.visits = visits;
+        // Saves from before there were stairs are given them.
+        let stairs = self.params().stairs;
+        if let Some(map) = self.map.as_mut() {
+            map.add_stairs(&stairs);
+            if let Some(player) = self.player.as_mut() {
+                player.settle(map);
+            }
+        }
         self.clear_floaters();
         self.draw();
         self.sync_figures();
@@ -2766,6 +2821,7 @@ impl MapView {
             self.visits.clone(),
         );
         save.depth = self.depth;
+        save.others.clone_from(&self.levels);
         let dir = self.saves_dir();
         let path = self.save_path.get_or_insert_with(|| save::fresh_path(&dir));
         match save::write(path, &save) {
@@ -2818,21 +2874,84 @@ impl MapView {
             self.place_figures();
             return;
         }
-        self.depth += 1;
-        godot_print!("You fall into the chasm, down to depth {} (-{damage}).", self.depth + 1);
-        self.close_trade();
-        self.digging = false;
-        self.rebuild_with(true);
-        self.following = true;
+        godot_print!("You fall into the chasm, down to depth {} (-{damage}).", self.depth + 2);
+        self.change_level(self.depth + 1, Arrival::Fall);
         if let Some(player) = self.player.as_ref() {
             let at = player.position();
             self.float(at, &format!("-{damage}"), red, 80);
             self.float((at.0, at.1 - 0.6), &format!("depth {}", self.depth + 1), red, 64);
         }
-        self.place_figures();
-        self.place_camera();
         // No going back to before the fall.
         self.save_run();
+    }
+
+    /// Goes up or down the stairs the player has stepped onto.
+    fn climb(&mut self, way: Way) {
+        let depth = match way {
+            Way::Down => self.depth + 1,
+            Way::Up => self.depth.saturating_sub(1),
+        };
+        if depth == self.depth {
+            return;
+        }
+        godot_print!("You take the stairs to depth {}.", depth + 1);
+        self.change_level(depth, Arrival::Stairs(way));
+        if let Some(player) = self.player.as_ref() {
+            let color = Color::from_rgb(0.9, 0.9, 0.95);
+            self.float(player.position(), &format!("depth {}", depth + 1), color, 64);
+        }
+        self.save_run();
+    }
+
+    /// Takes the player to the level at `depth`, leaving this one as it is. A
+    /// level not been on before is made.
+    fn change_level(&mut self, depth: u32, arrival: Arrival) {
+        let Some(map) = self.map.as_ref() else {
+            return;
+        };
+        let left = Level {
+            map: map.clone(),
+            horde: self.horde.clone(),
+            flock: self.flock.clone(),
+            ground: self.ground.clone(),
+            hoards: self.hoards.clone(),
+            visits: self.visits.clone(),
+        };
+        self.close_trade();
+        self.digging = false;
+        self.teetering = false;
+        self.levels.insert(self.depth, left);
+        self.depth = depth;
+        match self.levels.remove(&depth) {
+            Some(level) => self.return_to(level, arrival),
+            None => self.rebuild_with(Some(arrival)),
+        }
+        self.following = true;
+        self.place_figures();
+        self.place_camera();
+    }
+
+    /// Puts a level back as it was left, with the player come to it.
+    fn return_to(&mut self, level: Level, arrival: Arrival) {
+        let Level { map, horde, flock, ground, hoards, visits } = level;
+        self.bounds = map.bounds();
+        if let Some(player) = self.player.as_mut() {
+            let spot = arrival.spot(&map, player);
+            player.arrive(&map, spot);
+        }
+        self.map = Some(map);
+        self.horde = horde;
+        self.flock = flock;
+        self.ground = ground;
+        self.hoards = hoards;
+        self.visits = visits;
+        self.clear_floaters();
+        self.draw();
+        self.sync_figures();
+        self.sync_small_figures();
+        self.sync_items();
+        self.sync_hoard_marks();
+        self.show_warning();
     }
 
     /// Shows the player teetering at a chasm's edge, with a quiet word when it
@@ -4228,6 +4347,67 @@ fn boxes<M: Inherits<Material>>(
     let mut instance = MultiMeshInstance3D::new_alloc();
     instance.set_multimesh(&multimesh);
     instance
+}
+
+/// How the player comes to another level.
+#[derive(Debug, Clone, Copy)]
+enum Arrival {
+    /// By the stairs that lead this way, so out at the other end of them.
+    Stairs(Way),
+    /// Through a chasm, to land about where they went over.
+    Fall,
+}
+
+impl Arrival {
+    /// Where on `map` the `player` comes out.
+    fn spot(self, map: &Map, player: &Player) -> TilePos {
+        let (x, y) = player.position();
+        match self {
+            Self::Stairs(Way::Down) => map.stairs_up(),
+            Self::Stairs(Way::Up) => map.stairs_down(),
+            Self::Fall => map.landing_near(x, y),
+        }
+        .unwrap_or_else(|| Player::spawn(map).tile())
+    }
+}
+
+/// Steps climbing from the floor, pale towards the top.
+fn stairs_up_figure(pos: TilePos) -> Gd<Node3D> {
+    let mut holder = Node3D::new_alloc();
+    let (x, z) = (pos.x as f32, pos.y as f32);
+    holder.add_child(&batch(&[pos], FLOOR_DEPTH, -FLOOR_DEPTH / 2.0, Color::from_rgb(0.30, 0.28, 0.27)));
+    let run = 1.0 / STAIR_STEPS as f32;
+    for step in 0..STAIR_STEPS {
+        let height = STAIR_RISE * (step + 1) as f32;
+        let shade = 0.45 + 0.45 * (step + 1) as f32 / STAIR_STEPS as f32;
+        let stone = figure_paint((shade, shade * 0.95, shade * 0.85));
+        // Climbing to the north, away from whoever looks.
+        let at = Vector3::new(x, height / 2.0, z + 0.5 - run * (step as f32 + 0.5));
+        holder.add_child(&boxes(&[at], Vector3::new(0.9, height, run), &stone));
+    }
+    holder
+}
+
+/// Steps going down into the dark, within a stone kerb.
+fn stairs_down_figure(pos: TilePos) -> Gd<Node3D> {
+    let mut holder = Node3D::new_alloc();
+    let (x, z) = (pos.x as f32, pos.y as f32);
+    holder.add_child(&batch(&[pos], FLOOR_DEPTH, -CHASM_DROP, Color::from_rgb(0.05, 0.04, 0.04)));
+    let run = 1.0 / STAIR_STEPS as f32;
+    for step in 0..STAIR_STEPS {
+        let top = -STAIR_RISE * (step + 1) as f32;
+        let shade = 0.75 - 0.6 * (step + 1) as f32 / STAIR_STEPS as f32;
+        let stone = figure_paint((shade, shade * 0.95, shade * 0.85));
+        let at = Vector3::new(x, top - 0.1, z + 0.5 - run * (step as f32 + 0.5));
+        holder.add_child(&boxes(&[at], Vector3::new(1.0, 0.2, run), &stone));
+    }
+    let kerb = figure_paint((0.66, 0.61, 0.54));
+    let side = 0.5 - RIM_WIDTH / 2.0;
+    let sides = [Vector3::new(x - side, 0.04, z), Vector3::new(x + side, 0.04, z)];
+    holder.add_child(&boxes(&sides, Vector3::new(RIM_WIDTH, 0.08, 1.0), &kerb));
+    let back = [Vector3::new(x, 0.04, z - side)];
+    holder.add_child(&boxes(&back, Vector3::new(1.0, 0.08, RIM_WIDTH), &kerb));
+    holder
 }
 
 /// A pale stone lip along every edge where a chasm meets anything else, its

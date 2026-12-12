@@ -11,7 +11,7 @@ use crate::experience::Experience;
 use crate::hoard::{Hoards, Unearthing};
 use crate::inventory::{Inventory, Stack};
 use crate::item::{Fitting, ItemKind, PLANK, RAW_FISH, Slot};
-use crate::map::{Cover, Dig, Map, TilePos};
+use crate::map::{Cover, Dig, Map, TilePos, Way};
 use crate::stamina::{self, STAMINA_PER_LEVEL, Stamina};
 use crate::strength;
 use crate::swimming::{self, DROWNING, Swimming};
@@ -172,6 +172,10 @@ pub struct Player {
     /// Seconds spent on the search under way, if there is one.
     #[serde(skip)]
     searching: Option<f32>,
+    /// Whether they stand on stairs already, which are then not taken again
+    /// until they have stepped off.
+    #[serde(default)]
+    on_stairs: bool,
 }
 
 impl Player {
@@ -194,6 +198,7 @@ impl Player {
             search: Search::new(),
             leaning: 0.0,
             searching: None,
+            on_stairs: false,
         }
     }
 
@@ -652,6 +657,30 @@ impl Player {
     /// Puts them in the middle of `pos`, as they are.
     pub fn move_to(&mut self, pos: TilePos) {
         self.body = Body::at(pos);
+    }
+
+    /// Puts them at `pos` on a level they have just come to, with nothing of
+    /// what they were about on the last one.
+    pub fn arrive(&mut self, map: &Map, pos: TilePos) {
+        self.move_to(pos);
+        self.settle(map);
+        self.fishing = 0.0;
+        self.teetering = 0.0;
+        self.leaning = 0.0;
+        self.searching = None;
+    }
+
+    /// Notes whether where they stand has stairs, which are not taken from
+    /// there.
+    pub fn settle(&mut self, map: &Map) {
+        self.on_stairs = map.stair_at(self.tile()).is_some();
+    }
+
+    /// The way the stairs lead that they have just stepped onto, if they have.
+    pub fn step_on_stairs(&mut self, map: &Map) -> Option<Way> {
+        let under = map.stair_at(self.tile());
+        let was = std::mem::replace(&mut self.on_stairs, under.is_some());
+        under.filter(|_| !was && self.is_alive())
     }
 
     /// What settles who gives way when pushing against another.

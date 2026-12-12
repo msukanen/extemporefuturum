@@ -180,6 +180,12 @@ fn place(
         .iter()
         .map(|location| location.anchor())
         .chain(map.locations.first().into_iter().flat_map(|first| first.cells()))
+        .chain(
+            [map.stairs_up(), map.stairs_down()]
+                .into_iter()
+                .flatten()
+                .flat_map(|stair| neighbourhood(stair, 1)),
+        )
         .collect();
 
     // What could be reached so far; only needed when nothing may be cut off.

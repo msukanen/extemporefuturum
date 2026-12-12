@@ -384,6 +384,7 @@ impl Visits {
             let spots: Vec<TilePos> = spots(map)
                 .filter(|&pos| {
                     near.contains(&pos)
+                        && map.stair_at(pos).is_none()
                         && away(pos, from_player) >= ARRIVAL_DISTANCE
                         && enemies.iter().all(|&enemy| away(pos, enemy) >= ENEMY_BERTH)
                 })

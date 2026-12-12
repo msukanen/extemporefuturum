@@ -177,9 +177,15 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Items are saved by name: renaming an item kind breaks saves that hold it. Old saves of another `SAVE_VERSION` are listed but cannot be taken up; there is no migration.
 - Not yet: a "save and quit" button or menu, a way to delete a run by hand, and the test window's changes (seed, counts) are saved along with the run like anything else.
 
+## Stairs between depths
+
+- Built: every level has a way down, in the location farthest to walk to from the way in; every level below the top has a way up at the way in. Walking onto them takes you, and they are not taken again until stepped off. A level is kept as it was left (and saved with the run); nothing moves or happens on it meanwhile.
+- Changing a test window setting, or starting over, forgets the other levels.
+- Not yet: enemies following on the stairs, a surface above the top level, more than one way down, or levels getting harder with depth. The stairs are one tile; a bigger figure or a mark on screen may be wanted.
+
 ## Chasms, depths and fishing
 
-- Built: a chasm across the map (like the river, but only on floor), crossed by laying planks (`PLANKS_PER_TILE` each tile, at digging pace) or by walking into it, which costs `FALL_DAMAGE_PERCENT` of the most hit points and lands the player on a new map one depth down, near where they fell. The pack comes along; nothing on the level above does, and there is no way back up.
+- Built: a chasm across the map (like the river, but only on floor), crossed by laying planks (`PLANKS_PER_TILE` each tile, at digging pace) or by walking into it, which costs `FALL_DAMAGE_PERCENT` of the most hit points and lands the player on a new map one depth down, near where they fell. The pack comes along; nothing on the level above does.
 - Each depth is its own map from the run's seed; the test window's settings apply to all of them alike. Deeper levels could be harder (more enemies, wider chasms), which is a later decision.
 - Traders arrive only where the player can walk to, and bring `PLANKS_FOR_CHASM` planks wherever a chasm is unbridged.
 - A chasm leaves the floor around the way in, and takes no more than 40% of the floor (narrowed, or left out, if it would): found by the soak test, where a wide one swallowed a small map whole.
