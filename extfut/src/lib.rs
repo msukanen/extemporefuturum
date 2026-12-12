@@ -17,6 +17,7 @@ pub mod map;
 pub mod player;
 pub mod rng;
 pub mod save;
+pub mod search;
 pub mod stamina;
 pub mod strength;
 pub mod swimming;

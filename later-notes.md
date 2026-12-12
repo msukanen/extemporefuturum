@@ -186,3 +186,12 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Walking into a chasm first has the player teeter at the edge (a sway and a quiet "careful!") for `TEETER_SECONDS`; stepping back or stopping in that time saves them. Walking along an edge at a slant counts as walking into it, so it teeters too.
 - Fishing: a rod in the tool place, standing still within reach of deep water; a raw fish every so many seconds (`Fitting::Rod { interval }`). Raw fish is food worth twice raw meat. No bait, fish kinds or luck yet. Rod and digging tool share the tool place, so fishing means taking the shovel off.
 - Partly bridged tiles show as planks a little below the floor; there is no count shown on them beyond the text that floats up.
+
+## Secret rooms and searching
+
+- Built: up to `secrets.count` small rooms per map behind a stretch of wall as wide as the corridors. Nothing shows until one is opened.
+- Found by leaning on the wall (`LEAN_SECONDS`), noticed in passing (at `PASSIVE_PERCENT` of the Search skill), or by searching with E (the full skill, takes `SEARCH_SECONDS` and `SEARCH_STAMINA`).
+- Each door has a fixed difficulty, so trying again is of no use until the skill has gone up. At 0% only leaning works.
+- Search ranks up by `SEARCH_RANK_PERCENT` of what is left: each level gained, each room leant open, each hoard dug up that no map had marked. Rooms the skill finds teach nothing.
+- Fighting close to a hidden door floats "There's a secret nearby", until there is a sound for it.
+- Still to think about: what a secret room holds (now a few things from the hoard list, no coins), shapes other than a small rectangle, and traps or dwellers inside.

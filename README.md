@@ -14,6 +14,7 @@ What's in so far:
 - chasms, bridged with planks or fallen into, which takes you one depth down
 - enemies to fight, critters to hunt, loot lying about, and equipment to wear
 - treasure maps and buried hoards, a trader who drops by, and fishing
+- secret rooms behind ordinary-looking walls, and a skill for searching
 - stamina, swimming, carrying capacity and experience levels
 - saving and loading, one file per run
 - touch controls for Android
@@ -72,7 +73,7 @@ If it fails, it prints a `SOAK_BASE` value; set that to repeat the same run.
 ## Playing
 
 WASD to walk, right mouse to strike, left mouse to dig, lay planks or click a
-trader, I for the inventory, O to trade. Tab shows all the keys in the game,
+trader, I for the inventory, O to trade, E to search for secret rooms. Tab shows all the keys in the game,
 and F1 opens a window of test options (seed, rivers, chasms, enemies, and
 more).
 

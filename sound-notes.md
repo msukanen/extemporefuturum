@@ -152,6 +152,9 @@ yet.
 | Gravel trickling over an edge | Teetering at a chasm's edge, a moment before going over | `Edge::Teetering` from `Player::press_at_edge` | built |
 | Line cast, a plop | Starting to fish | `Fished::Waiting` after `Fished::Not` | built |
 | Splash and a flapping fish | A catch | `Fished::Caught` | built |
+| Hollow echo from behind a wall | Fighting close to a hidden room; replaces or joins the text "There's a secret nearby" | `MapView::go_seeking()`, `clue` | planned |
+| Stone grinding open, then a small fanfare | A secret room is found | `MapView::open_secret()` | built |
+| Knuckles tapping along a wall | A search under way | `Searching::Busy` | built |
 
 ## General thoughts
 

@@ -3,6 +3,7 @@
 //! Like the map, this is plain Rust with no Godot types. Positions are in
 //! tiles, and a tile `x`, `y` is the unit square centred on those coordinates.
 
+use crate::search::Search;
 use crate::body::{BODY_RADIUS, Body, tile_at};
 use crate::combat::{Fighter, Stats};
 use crate::equipment::{Digger, Equipment};
@@ -40,6 +41,15 @@ pub const FALL_DAMAGE_PERCENT: u32 = 35;
 pub const FISHING_REACH: f32 = 1.0;
 /// How long one may push at a chasm's edge, teetering, before going over.
 pub const TEETER_SECONDS: f32 = 0.6;
+/// How long one must lean on the wall of a secret room for it to give way.
+pub const LEAN_SECONDS: f32 = 1.2;
+/// How close to a hidden door a passing player may notice it.
+pub const NOTICE_REACH: f32 = 1.5;
+/// How far around them a search takes in.
+pub const SEARCH_REACH: f32 = 2.5;
+/// How long a search takes, and the stamina it costs.
+pub const SEARCH_SECONDS: f32 = 2.0;
+pub const SEARCH_STAMINA: f32 = 15.0;
 /// How close to a chasm the body must come, beyond touching, to go over the
 /// edge when walking at it.
 const EDGE: f32 = 0.05;
@@ -72,6 +82,17 @@ pub enum Edge {
     Teetering { left: f32 },
     /// Over the edge: they fall.
     Over,
+}
+
+/// How a search is coming along.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Searching {
+    /// Not searching, or no longer: moving or fighting breaks it off.
+    Not,
+    /// This many percent done.
+    Busy(u32),
+    /// Done, with these secret rooms found, if any (see [Map::secrets]).
+    Done(Vec<usize>),
 }
 
 /// What came of a spell of fishing.
@@ -142,6 +163,15 @@ pub struct Player {
     /// Seconds spent pushing at a chasm's edge without a break.
     #[serde(skip)]
     teetering: f32,
+    /// How good they are at finding hidden things.
+    #[serde(default)]
+    search: Search,
+    /// Seconds spent leaning on a hidden door without a break.
+    #[serde(skip)]
+    leaning: f32,
+    /// Seconds spent on the search under way, if there is one.
+    #[serde(skip)]
+    searching: Option<f32>,
 }
 
 impl Player {
@@ -161,6 +191,9 @@ impl Player {
             dig_wait: 0.0,
             fishing: 0.0,
             teetering: 0.0,
+            search: Search::new(),
+            leaning: 0.0,
+            searching: None,
         }
     }
 
@@ -215,7 +248,102 @@ impl Player {
         let levels = self.experience.gain(points);
         self.stamina.grow(levels * STAMINA_PER_LEVEL);
         self.fighter.toughen(levels * HIT_POINTS_PER_LEVEL, levels * ATTACK_PER_LEVEL);
+        for _ in 0..levels {
+            self.search.rank_up();
+        }
         levels
+    }
+
+    /// How good they are at finding hidden things.
+    pub const fn search(&self) -> Search {
+        self.search
+    }
+
+    /// A rank of searching learned from a lucky find. Returns the percent
+    /// gained; the dead learn nothing.
+    pub fn learn_search(&mut self) -> f32 {
+        if !self.is_alive() {
+            return 0.0;
+        }
+        self.search.rank_up()
+    }
+
+    /// Lets `seconds` of walking towards `dx`, `dy` go by with regard to hidden
+    /// doors: leaning on one for [LEAN_SECONDS] finds it, whatever one's skill.
+    /// Returns which secret room that was.
+    pub fn lean(&mut self, map: &Map, dx: f32, dy: f32, seconds: f32) -> Option<usize> {
+        let length = dx.hypot(dy);
+        let ahead = self.body.radius + EDGE;
+        let (x, y) = self.position();
+        let door = (self.is_alive() && length.is_finite() && length > 0.0 && seconds.is_finite())
+            .then(|| tile_at(x + dx / length * ahead, y + dy / length * ahead))
+            .filter(|&pos| self.body.distance_to(pos) <= ahead)
+            .and_then(|pos| map.secret_behind(pos));
+        if door.is_none() {
+            self.leaning = 0.0;
+            return None;
+        }
+        self.leaning += seconds.max(0.0);
+        if self.leaning < LEAN_SECONDS {
+            return None;
+        }
+        self.leaning = 0.0;
+        door
+    }
+
+    /// The hidden secret rooms with a door within `reach`.
+    pub fn secrets_within<'a>(&'a self, map: &'a Map, reach: f32) -> impl Iterator<Item = usize> + 'a {
+        map.secrets()
+            .iter()
+            .enumerate()
+            .filter(move |(_, secret)| {
+                !secret.is_found()
+                    && secret.door().iter().any(|&pos| self.body.distance_to(pos) <= reach)
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// A hidden room they notice in passing, if any.
+    pub fn notice_secret(&self, map: &Map) -> Option<usize> {
+        if !self.is_alive() {
+            return None;
+        }
+        self.secrets_within(map, NOTICE_REACH)
+            .find(|&index| self.search.notices(map.secrets()[index].difficulty()))
+    }
+
+    /// Starts searching the walls around, spending stamina on it. Returns false
+    /// if they are dead, too tired, or searching already.
+    pub fn begin_search(&mut self) -> bool {
+        if !self.is_alive() || self.searching.is_some() || self.stamina.current() < SEARCH_STAMINA {
+            return false;
+        }
+        self.stamina.spend(SEARCH_STAMINA);
+        self.searching = Some(0.0);
+        true
+    }
+
+    /// Lets `seconds` of the search under way go by. Anything but staying
+    /// `still` breaks it off.
+    pub fn search_on(&mut self, map: &Map, still: bool, seconds: f32) -> Searching {
+        let Some(spent) = self.searching else {
+            return Searching::Not;
+        };
+        if !still || !self.is_alive() || !seconds.is_finite() {
+            self.searching = None;
+            return Searching::Not;
+        }
+        let spent = spent + seconds.max(0.0);
+        if spent < SEARCH_SECONDS {
+            self.searching = Some(spent);
+            return Searching::Busy((spent / SEARCH_SECONDS * 100.0) as u32);
+        }
+        self.searching = None;
+        let found = self
+            .secrets_within(map, SEARCH_REACH)
+            .filter(|&index| self.search.finds(map.secrets()[index].difficulty()))
+            .collect();
+        Searching::Done(found)
     }
 
     /// The money they have.

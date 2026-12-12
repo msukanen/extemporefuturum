@@ -57,6 +57,9 @@ pub struct Spoils {
     pub at: TilePos,
     pub coins: u32,
     pub items: Vec<(&'static ItemKind, u32)>,
+    /// Whether the player had been shown the place before digging it up.
+    #[serde(default)]
+    pub marked: bool,
 }
 
 /// One buried cache.
@@ -197,7 +200,12 @@ impl Hoards {
         }
         let hoard = self.hoards.remove(at);
         self.searched.insert(pos);
-        self.spoils.push(Spoils { at: pos, coins: hoard.coins, items: hoard.items });
+        self.spoils.push(Spoils {
+            at: pos,
+            coins: hoard.coins,
+            items: hoard.items,
+            marked: hoard.marked,
+        });
         Unearthing::Found
     }
 
@@ -208,7 +216,7 @@ impl Hoards {
 }
 
 /// A few kinds of item out of the trove.
-fn trove(rng: &mut Rng) -> Vec<(&'static ItemKind, u32)> {
+pub(crate) fn trove(rng: &mut Rng) -> Vec<(&'static ItemKind, u32)> {
     let mut items: Vec<(&'static ItemKind, u32)> = Vec::new();
     let kinds = rng.range(HOARD_KINDS.0, HOARD_KINDS.1);
     for _ in 0..kinds {

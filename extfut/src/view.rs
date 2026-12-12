@@ -28,21 +28,21 @@ use crate::critter::{Flock, MAX_CRITTERS, Temper};
 use crate::cutaway::{self, Focus};
 use crate::enemy::{Build, ENEMY_RADIUS, Horde, MAX_ENEMIES, Mood};
 use crate::ground::{Ground, MAX_SCATTERED, Pickup, Pile};
-use crate::hoard::{Hoards, MAX_HOARDS, Unearthing, direction_to};
+use crate::hoard::{Hoards, MAX_HOARDS, Unearthing, direction_to, trove};
 use crate::inventory::Stack;
 use crate::item::{FISHING_ROD, ItemKind, Material as Stuff, PLANK, TREASURE_MAP};
 use crate::map::{
     ChasmParams, CollapseParams, Cover, DEFAULT_FLOOD_WARNING_MS, MAX_CHASM_WIDTH, DEFAULT_WARNING_MS, Dig, MAX_RIVER_WIDTH,
-    MAX_PROPS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, MapParams, Prop, PropKind, PropParams,
+    MAX_PROPS, MAX_SECRETS, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map, SecretParams, MapParams, Prop, PropKind, PropParams,
     RiverParams, Tile, TilePos,
 };
 use crate::item::Slot;
 use crate::load_window::{Choice, LoadWindow, Offer};
 use crate::save::{self, SaveGame};
 use crate::player::{
-    Dug, Edge, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Used,
+    Dug, Edge, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Searching, Used,
 };
-use crate::rng::mix;
+use crate::rng::{Rng, mix};
 use crate::strength::{MAX_STRENGTH, give_way};
 use crate::swimming::MAX_SWIMMING;
 use crate::test_window::{Entry, Kind, TestWindow};
@@ -132,6 +132,14 @@ const RIM_DROP: f32 = 1.2;
 /// How far, in radians, and how fast the player sways while teetering.
 const TEETER_LEAN: f32 = 0.22;
 const TEETER_WOBBLE_SPEED: f64 = 22.0;
+/// Gives what lies in secret rooms its own random stream.
+const SECRET_LOOT_STREAM: u64 = 0x5345_4c4f_4f54_0001;
+/// Secret rooms the preview starts with.
+const PREVIEW_SECRETS: u32 = 2;
+/// How near a hidden door a fight gives it away, and how long before it says so
+/// again.
+const CLUE_REACH: f32 = 2.0;
+const CLUE_SECONDS: f32 = 10.0;
 /// Planks the test window hands out at a time.
 const PLANKS_GIVEN: u32 = 6;
 /// Hoards the preview buries to begin with.
@@ -259,6 +267,13 @@ fn test_options() -> Vec<TestOption> {
         ),
         number(
             "Things about",
+            "Secret rooms",
+            (0.0, f64::from(MAX_SECRETS), 1.0),
+            |v| f64::from(v.secret_rooms),
+            |v, n| v.set_secrets(n as i64),
+        ),
+        number(
+            "Things about",
             "Props",
             (0.0, f64::from(MAX_PROPS), 4.0),
             |v| f64::from(v.prop_count),
@@ -353,6 +368,9 @@ fn test_options() -> Vec<TestOption> {
         action("Give me planks", |v, _| {
             v.give_planks(i64::from(PLANKS_GIVEN));
         }),
+        action("Get better at searching", |v, _| {
+            v.raise_search();
+        }),
         action("Give me a fishing rod", |v, _| {
             v.give_fishing_rod();
         }),
@@ -397,6 +415,13 @@ pub struct MapView {
     chasm_percent: u32,
     #[export]
     chasm_width: i32,
+    /// How many secret rooms each map is to hide.
+    #[export]
+    secret_rooms: u32,
+    /// How far along a search under way is, in percent.
+    searching: Option<u32>,
+    /// Seconds until a fight near a hidden door gives it away again.
+    clue_wait: f32,
     /// How many levels down the player is, from 0 at the top. Each is a map
     /// of its own, made from the seed and this.
     depth: u32,
@@ -566,6 +591,9 @@ impl INode3D for MapView {
             // Likewise with a chasm.
             chasm_percent: 100,
             chasm_width: defaults.chasm.width,
+            secret_rooms: PREVIEW_SECRETS,
+            searching: None,
+            clue_wait: 0.0,
             depth: 0,
             fishing: None,
             held_heading: (0.0, 0.0),
@@ -743,6 +771,7 @@ impl INode3D for MapView {
         self.show_exertion(swimming);
         let still = heading == (0.0, 0.0) && !self.attacking;
         self.go_fishing(still, delta as f32);
+        self.go_seeking(heading, still, !blows.is_empty(), delta as f32);
         self.keep_digging();
         self.animate_floaters(delta as f32);
         self.show_blows(&blows);
@@ -851,6 +880,9 @@ impl MapView {
             }
             Key::F => self.fit_view(),
             Key::P => self.follow_player(),
+            Key::E => {
+                self.search();
+            }
             Key::F1 => self.toggle_test_window(),
             Key::TAB => self.toggle_help(),
             Key::ESCAPE => self.close_window(),
@@ -921,6 +953,7 @@ impl MapView {
             Pad::Down => self.press_key(Key::DOWN, false),
             Pad::Use => self.press_key(Key::ENTER, false),
             Pad::Drop => self.press_key(Key::DELETE, false),
+            Pad::Search => self.press_key(Key::E, false),
             Pad::ZoomIn => self.scale_zoom(1.0 / 1.4),
             Pad::ZoomOut => self.scale_zoom(1.4),
         }
@@ -1126,6 +1159,55 @@ impl MapView {
         self.chasm_percent = percent.clamp(0, 100) as u32;
         self.chasm_width = width.clamp(1, i64::from(MAX_CHASM_WIDTH)) as i32;
         self.rebuild();
+    }
+
+    /// Sets how many secret rooms each map hides, and makes the map afresh.
+    #[func]
+    pub fn set_secrets(&mut self, count: i64) {
+        self.secret_rooms = count.clamp(0, i64::from(MAX_SECRETS)) as u32;
+        self.rebuild();
+    }
+
+    /// One tile of the door of each secret room still hidden.
+    #[func]
+    pub fn secret_doors(&self) -> Array<Vector2i> {
+        let Some(map) = self.map.as_ref() else {
+            return Array::new();
+        };
+        map.secrets()
+            .iter()
+            .filter(|secret| !secret.is_found())
+            .filter_map(|secret| secret.door().first())
+            .map(|pos| Vector2i::new(pos.x, pos.y))
+            .collect()
+    }
+
+    /// Has the player start searching around them. Returns whether they did.
+    #[func]
+    pub fn search(&mut self) -> bool {
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        let at = player.position();
+        let tired = !player.begin_search();
+        if tired && self.searching.is_none() && player.is_alive() {
+            self.float(at, "too tired to search", Color::from_rgb(0.85, 0.85, 0.85), 56);
+        }
+        !tired
+    }
+
+    #[func]
+    pub fn search_percent(&self) -> f32 {
+        self.player.as_ref().map_or(0.0, |player| player.search().percent())
+    }
+
+    /// Ranks the player's searching up, for testing.
+    #[func]
+    pub fn raise_search(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            player.learn_search();
+        }
+        self.place_figures();
     }
 
     /// The chasm tiles not yet bridged.
@@ -1901,6 +1983,7 @@ impl MapView {
                 effort: self.rubble_effort,
                 may_cut_off: self.may_cut_off,
             },
+            secrets: SecretParams { count: self.secret_rooms.min(MAX_SECRETS) },
         }
     }
 
@@ -2142,6 +2225,9 @@ impl MapView {
                 player.earn(spoils.coins);
             }
             godot_print!("You unearth a hoard with {} coins in it.", spoils.coins);
+            if !spoils.marked {
+                self.learn_by_luck();
+            }
             self.float(at, "Treasure!", Color::from_rgb(1.0, 0.9, 0.35), 96);
             self.float(
                 (at.0, at.1 + 0.5),
@@ -2417,6 +2503,7 @@ impl MapView {
                  attack {}, {} blows a second, range {}\n\
                  Left click (hold): dig rubble within reach ({} tiles left), or the ground at an X\n\
                  I, then Enter on a treasure map: read it\n\
+                 E: search the walls around for secret rooms (costs stamina)\n\
                  Left click (hold) a chasm, with planks: bridge it; walk into it: fall to the next depth\n\
                  Stand still by deep water with a fishing rod: fish",
                 self.seed,
@@ -2788,6 +2875,88 @@ impl MapView {
             }
             Fished::Waiting(percent) => self.fishing = Some(percent),
             Fished::Not => {}
+        }
+    }
+
+    /// Everything to do with secret rooms as time passes: leaning on a hidden
+    /// door, noticing one in passing, the search under way, and the clue a
+    /// fight gives.
+    fn go_seeking(&mut self, heading: (f32, f32), still: bool, fighting: bool, seconds: f32) {
+        let (Some(player), Some(map)) = (self.player.as_mut(), self.map.as_ref()) else {
+            return;
+        };
+        let at = player.position();
+        self.clue_wait = (self.clue_wait - seconds).max(0.0);
+        let leaned = player.lean(map, heading.0, heading.1, seconds);
+        let noticed = player.notice_secret(map);
+        let searched = player.search_on(map, still, seconds);
+        let clue = fighting
+            && self.clue_wait <= 0.0
+            && player.secrets_within(map, CLUE_REACH).next().is_some();
+        if clue {
+            self.clue_wait = CLUE_SECONDS;
+            godot_print!("There's a secret nearby.");
+            self.float(at, "There's a secret nearby", Color::from_rgb(0.85, 0.7, 1.0), 64);
+        }
+        self.searching = None;
+        if let Some(index) = leaned {
+            // Stumbled upon, which teaches them something.
+            self.open_secret(index, true);
+        }
+        if let Some(index) = noticed {
+            self.open_secret(index, false);
+        }
+        match searched {
+            Searching::Busy(percent) => self.searching = Some(percent),
+            Searching::Done(found) => {
+                if found.is_empty() {
+                    self.float(at, "found nothing", Color::from_rgb(0.75, 0.7, 0.65), 56);
+                }
+                for index in found {
+                    self.open_secret(index, false);
+                }
+            }
+            Searching::Not => {}
+        }
+    }
+
+    /// Opens secret room number `index`, with what lies in it, and draws the
+    /// map anew. One found by `accident` makes the player better at searching.
+    fn open_secret(&mut self, index: usize, accident: bool) {
+        let Some(map) = self.map.as_mut() else {
+            return;
+        };
+        if !map.open_secret(index) {
+            return;
+        }
+        let secret = &map.secrets()[index];
+        let (door, room, loot_seed) =
+            (secret.door()[0], secret.room().to_vec(), secret.loot_seed());
+        self.bounds = map.bounds();
+        godot_print!("You find a secret room!");
+        let door = (door.x as f32, door.y as f32);
+        self.float(door, "A secret room!", Color::from_rgb(0.85, 0.7, 1.0), 96);
+        let mut rng = Rng::new(mix(self.level_seed() ^ SECRET_LOOT_STREAM ^ loot_seed));
+        for (kind, count) in trove(&mut rng) {
+            let pos = room[rng.range(0, room.len() as i32 - 1) as usize];
+            self.ground.put(Pile::new(kind, count, (pos.x as f32, pos.y as f32)));
+        }
+        if accident {
+            self.learn_by_luck();
+        }
+        self.sync_items();
+        self.draw();
+    }
+
+    /// The player gets better at searching for a lucky find, and is told so.
+    fn learn_by_luck(&mut self) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let at = player.position();
+        if player.learn_search() > 0.0 {
+            let text = format!("Search {}%", player.search().percent() as u32);
+            self.float((at.0, at.1 - 0.8), &text, Color::from_rgb(0.85, 0.7, 1.0), 72);
         }
     }
 
@@ -3184,8 +3353,10 @@ impl MapView {
         if let Some(status) = self.status.as_mut() {
             let text = if player.is_alive() {
                 let fishing = self.fishing.map_or(String::new(), |p| format!("     Fishing {p}%"));
+                let searching =
+                    self.searching.map_or(String::new(), |p| format!("     Searching {p}%"));
                 format!(
-                    "Hit points {} / {}{fishing}",
+                    "Hit points {} / {}{fishing}{searching}",
                     player.hit_points(),
                     player.stats().hit_points
                 )
@@ -3194,12 +3365,13 @@ impl MapView {
             };
             status.set_text(&format!(
                 "Depth {}   {}     {text}     {}
-Carrying {}     {}",
+Carrying {}     {}     Search {}%",
                 self.depth + 1,
                 standing(player),
                 fitness(player),
                 load(player),
-                money(player.coins())
+                money(player.coins()),
+                player.search().percent() as u32
             ));
         }
         // The window says it all while open, and lies where the notice would.

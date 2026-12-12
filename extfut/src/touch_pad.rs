@@ -92,10 +92,12 @@ pub enum Pad {
     Down,
     Use,
     Drop,
+    Search,
 }
 
 impl Pad {
-    pub const ALL: [Pad; 14] = [
+    pub const ALL: [Pad; 15] = [
+        Pad::Search,
         Pad::Attack,
         Pad::Pack,
         Pad::Trade,
@@ -129,6 +131,7 @@ impl Pad {
             Pad::Down => "\u{25bc}",
             Pad::Use => "Use",
             Pad::Drop => "Drop",
+            Pad::Search => "Search",
         }
     }
 
@@ -180,6 +183,9 @@ pub fn layout(canvas: Point, insets: Insets, mode: Mode) -> Layout {
             let centre = (left + radius * 1.1, bottom - radius * 1.1);
             stick = Some((centre, radius));
             pads.push((Pad::Attack, Rect::new(right - big, bottom - big, big, big)));
+            // Above the strike button, the other thing done on the spot.
+            let above = bottom - big - gap - unit;
+            pads.push((Pad::Search, Rect::new(right - (big + unit) / 2.0, above, unit, unit)));
             // Two rows of four, to the left of the strike button; the lower
             // row first so it sits nearest the thumb.
             let grid_right = right - big - gap * 2.0;

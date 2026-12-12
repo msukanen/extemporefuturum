@@ -9,6 +9,7 @@ mod corridor;
 mod grid;
 mod prop;
 mod river;
+mod secret;
 mod shape;
 mod trim;
 
@@ -20,6 +21,7 @@ pub use prop::{MAX_PROPS, Prop, PropKind, PropParams};
 pub use river::{
     Cover, DEFAULT_FLOOD_WARNING_MS, MAX_RIVER_WIDTH, MAX_WET_MARGIN, RiverParams, RiverThreat,
 };
+pub use secret::{MAX_SECRETS, Secret, SecretParams};
 pub use shape::Shape;
 
 use crate::rng::{Rng, mix};
@@ -46,6 +48,8 @@ const RIVER_STREAM: u64 = 0x5249_5645_5200_0001;
 const COLLAPSE_STREAM: u64 = 0x5255_4242_4c45_0001;
 /// And for chasms.
 const CHASM_STREAM: u64 = 0x4348_4153_4d00_0001;
+/// And for secret rooms.
+const SECRET_STREAM: u64 = 0x5345_4352_4554_0001;
 /// And for props.
 const PROP_STREAM: u64 = 0x5052_4f50_5300_0001;
 
@@ -147,6 +151,8 @@ pub struct MapParams {
     pub props: PropParams,
     /// Rubble blocking parts of the map, none by default.
     pub collapses: CollapseParams,
+    /// Rooms hidden behind the walls, none by default.
+    pub secrets: SecretParams,
 }
 
 /// What came about during a [Map::tick].
@@ -186,6 +192,7 @@ impl Default for MapParams {
             chasm: ChasmParams::default(),
             props: PropParams::default(),
             collapses: CollapseParams::default(),
+            secrets: SecretParams::default(),
         }
     }
 }
@@ -209,6 +216,9 @@ pub struct Map {
     /// Planks laid so far on chasm tiles not yet bridged.
     #[serde(default)]
     planks: BTreeMap<TilePos, u32>,
+    /// Rooms behind the walls, hidden and found.
+    #[serde(default)]
+    secrets: Vec<Secret>,
 }
 
 impl Map {
@@ -230,6 +240,7 @@ impl Map {
             river_threats: Vec::new(),
             corridor_width: params.corridor_width.max(1),
             planks: BTreeMap::new(),
+            secrets: Vec::new(),
         };
 
         // Layers go on in this order: a chasm opens over any water, props
@@ -244,7 +255,23 @@ impl Map {
         }
         map.add_props(mix(seed ^ PROP_STREAM), &params.props);
         map.add_collapses(mix(seed ^ COLLAPSE_STREAM), &params.collapses);
+        secret::hide(&mut map, mix(seed ^ SECRET_STREAM), &params.secrets);
         map
+    }
+
+    /// Every secret room, hidden or found.
+    pub fn secrets(&self) -> &[Secret] {
+        &self.secrets
+    }
+
+    /// The hidden secret room whose door is at `pos`, if there is one.
+    pub fn secret_behind(&self, pos: TilePos) -> Option<usize> {
+        self.secrets.iter().position(|secret| !secret.is_found() && secret.door().contains(&pos))
+    }
+
+    /// Opens up secret room number `index`. Returns whether it was hidden.
+    pub fn open_secret(&mut self, index: usize) -> bool {
+        secret::open(self, index)
     }
 
     /// Stands up to `params.count` more props on location floors and returns how

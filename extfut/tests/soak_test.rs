@@ -16,10 +16,10 @@ use extfut::hoard::Hoards;
 use extfut::item::{FISHING_ROD, PLANK, Slot};
 use extfut::map::{
     ChasmParams, CollapseParams, MAX_CHASM_WIDTH, MAX_COLLAPSE_DEPTH, MAX_RIVER_WIDTH, MAX_TWIST_NOISE, MAX_WET_MARGIN, Map,
-    MapParams, RiverParams,
+    MapParams, RiverParams, SecretParams,
 };
 use extfut::map::PropParams;
-use extfut::player::{Edge, Player};
+use extfut::player::{Edge, Player, SEARCH_REACH, Searching};
 use extfut::rng::{Rng, mix};
 use extfut::save::SaveGame;
 use extfut::trade::Visits;
@@ -35,6 +35,7 @@ fn env_u64(name: &str) -> Option<u64> {
 /// Parameters anywhere in the ranges the test window allows.
 fn random_params(rng: &mut Rng) -> MapParams {
     MapParams {
+        secrets: SecretParams { count: rng.range(0, 4) as u32 },
         locations: rng.range(1, 24) as u32,
         twisting_percent: rng.range(0, 100) as u32,
         twist_noise: rng.range(0, MAX_TWIST_NOISE as i32) as u32,
@@ -161,6 +162,26 @@ fn play(seed: u64, params: &MapParams) {
             }
         }
         player.fish(&map, heading == (0.0, 0.0), FRAME);
+        // Secret rooms: leant on, noticed, searched for, and now and then
+        // flung open from afar.
+        let mut found: Vec<usize> = player.lean(&map, heading.0, heading.1, FRAME).into_iter().collect();
+        found.extend(player.notice_secret(&map));
+        if player.secrets_within(&map, SEARCH_REACH).next().is_some() {
+            player.begin_search();
+        }
+        if let Searching::Done(more) = player.search_on(&map, heading == (0.0, 0.0), FRAME) {
+            found.extend(more);
+        }
+        if rng.chance(1) && rng.chance(20) && !map.secrets().is_empty() {
+            found.push(rng.range(0, map.secrets().len() as i32 - 1) as usize);
+        }
+        for index in found {
+            if map.open_secret(index) {
+                let reachable = map.tiles().count();
+                assert!(reachable >= map.secrets()[index].room().len());
+                player.learn_search();
+            }
+        }
         if frame % 20 == 0 {
             player.dig_ground(&map, &mut hoards, here);
             for spoils in hoards.take_spoils() {
