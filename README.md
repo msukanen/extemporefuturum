@@ -86,7 +86,6 @@ more).
 | `godot/` | The Godot project |
 | `later-notes.md` | Decisions put off until later |
 | `sound-notes.md` | Sounds the game will want, and where they belong |
-| `ship-design.md` | An old idea, left over from before the rework |
 
 ## License
 
