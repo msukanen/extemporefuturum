@@ -35,7 +35,9 @@ own. Godot only draws things and takes input.
 
 ## Building
 
-You'll need Godot 4.7.2 and Rust (edition 2024). Builds run in WSL.
+You'll need Godot 4.7.2 and Rust (edition 2024). Builds here run in WSL; without
+it, `extfut/sodll2godot.ps1` does the same from PowerShell, with the same flags
+bar `-l`.
 
 ```sh
 cd extfut
