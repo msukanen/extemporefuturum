@@ -18,6 +18,7 @@ use crate::ground::Ground;
 use crate::hoard::Hoards;
 use crate::map::Map;
 use crate::player::Player;
+use crate::quest::Quest;
 use crate::trade::Visits;
 
 /// Which layout of save this is. Saves of another are not read.
@@ -48,6 +49,9 @@ pub struct SaveGame {
     /// The other levels the player has been on, as they were left, by depth.
     #[serde(default)]
     pub others: BTreeMap<u32, Level>,
+    /// The errand of the level the player is on.
+    #[serde(default)]
+    pub quest: Option<Quest>,
 }
 
 /// A level the player is not on: everything there but them.
@@ -59,6 +63,8 @@ pub struct Level {
     pub ground: Ground,
     pub hoards: Hoards,
     pub visits: Visits,
+    #[serde(default)]
+    pub quest: Option<Quest>,
 }
 
 impl SaveGame {
@@ -87,6 +93,7 @@ impl SaveGame {
             hoards,
             visits,
             others: BTreeMap::new(),
+            quest: None,
         }
     }
 

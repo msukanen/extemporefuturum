@@ -13,6 +13,7 @@ What's in so far:
   rubble to dig through
 - chasms, bridged with planks or fallen into, which takes you one depth down
 - stairs between depths, with each level kept as you left it
+- a quest on every level: gather things and deliver them, or find what opens the way down
 - enemies to fight, critters to hunt, loot lying about, and equipment to wear
 - treasure maps and buried hoards, a trader who drops by, and fishing
 - secret rooms behind ordinary-looking walls, and a skill for searching

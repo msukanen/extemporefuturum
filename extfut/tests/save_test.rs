@@ -8,6 +8,7 @@ use extfut::hoard::Hoards;
 use extfut::item::{KINDS, SHOVEL, TREASURE_MAP, kind_named};
 use extfut::map::{CollapseParams, Map, MapParams, RiverParams, TilePos};
 use extfut::player::Player;
+use extfut::quest::Quest;
 use extfut::save::{self, Level, SAVE_VERSION, SaveGame, ago};
 use extfut::trade::Visits;
 
@@ -143,16 +144,18 @@ fn levels_left_behind_are_saved_with_the_run() {
     save.others.insert(
         3,
         Level {
-            map: other.map,
+            map: other.map.clone(),
             horde: other.horde,
             flock: other.flock,
             ground: other.ground,
             hoards: other.hoards,
             visits: other.visits,
+            quest: Quest::make(&other.map, 14),
         },
     );
     let text = save.to_json();
     let back = SaveGame::from_json(&text).expect("it reads back");
     assert_eq!(back.to_json(), text);
     assert_eq!(back.others[&3].map, save.others[&3].map);
+    assert_eq!(back.others[&3].quest, save.others[&3].quest);
 }

@@ -39,6 +39,7 @@ use crate::map::{
 use crate::item::Slot;
 use crate::load_window::{Choice, LoadWindow, Offer};
 use crate::save::{self, Level, SaveGame};
+use crate::quest::{Errand, Goods, Latch, News as Errands, Quest, Receiver};
 use crate::player::{
     Dug, Edge, Fished, Laid, PLAYER_RADIUS, PLAYER_STATS, PLAYER_STRENGTH, Player, Searching, Used,
 };
@@ -122,6 +123,7 @@ const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
 /// Likewise for what is buried.
 const HOARD_STREAM: u64 = 0x484f_4152_4400_0001;
 /// And for each level further down, which is a map of its own.
+const QUEST_STREAM: u64 = 0x5155_4553_5400_0001;
 const DEPTH_STREAM: u64 = 0x4445_4550_4552_0001;
 /// How far below the floor the bottom of a chasm shows.
 const CHASM_DROP: f32 = 3.0;
@@ -430,6 +432,9 @@ pub struct MapView {
     depth: u32,
     /// The other levels of the run that have been visited, by depth.
     levels: BTreeMap<u32, Level>,
+    /// The errand of the level the player is on, and what shows of it.
+    quest: Option<Quest>,
+    quest_figures: Option<Gd<Node3D>>,
     /// How far the player is through the wait for a bite, in percent, while
     /// fishing.
     fishing: Option<u32>,
@@ -601,6 +606,8 @@ impl INode3D for MapView {
             clue_wait: 0.0,
             depth: 0,
             levels: BTreeMap::new(),
+            quest: None,
+            quest_figures: None,
             fishing: None,
             held_heading: (0.0, 0.0),
             teetering: false,
@@ -801,6 +808,7 @@ impl INode3D for MapView {
             self.sync_items();
         }
         self.show_pickups(&pickups);
+        self.run_errand();
         self.pass_visits(delta as f32);
         self.pass_trading(delta as f32);
         self.place_figures();
@@ -1304,6 +1312,24 @@ impl MapView {
         self.map.as_ref().and_then(Map::stairs_down).map(|p| Vector2i::new(p.x, p.y)).into_iter().collect()
     }
 
+    /// The errand of this level in a line, or nothing.
+    #[func]
+    pub fn quest_line(&self) -> GString {
+        self.quest.as_ref().map_or(String::new(), Quest::describe).as_str().into()
+    }
+
+    /// Where the errand has business: what still lies about and then who takes
+    /// it, or what opens the way down.
+    #[func]
+    pub fn quest_spots(&self) -> Array<Vector2i> {
+        let spots: Vec<TilePos> = match self.quest.as_ref().map(Quest::errand) {
+            Some(Errand::Gather { lying, at, .. }) => lying.iter().copied().chain([*at]).collect(),
+            Some(Errand::Unbar { at, done: false, .. }) => vec![*at],
+            _ => Vec::new(),
+        };
+        spots.into_iter().map(|p| Vector2i::new(p.x, p.y)).collect()
+    }
+
     /// How many levels down the player is, from 0 at the top.
     #[func]
     pub fn depth(&self) -> i64 {
@@ -1804,6 +1830,7 @@ impl MapView {
         self.spawn_critters();
         self.scatter_items();
         self.expect_visits();
+        self.set_errand();
         self.place_figures();
         self.place_camera();
         self.draw(); // for the help text
@@ -2441,6 +2468,7 @@ impl MapView {
         self.scatter_items();
         self.bury_hoards();
         self.expect_visits();
+        self.set_errand();
         self.draw();
         self.show_warning(); // clears any warning left from the old map
     }
@@ -2742,7 +2770,7 @@ impl MapView {
 
     /// Puts the world as it was saved in place of what is there.
     fn take_up(&mut self, save: SaveGame, path: PathBuf) {
-        let SaveGame { seed, depth, map, player, horde, flock, ground, hoards, visits, others, .. } =
+        let SaveGame { seed, depth, map, player, horde, flock, ground, hoards, visits, others, quest, .. } =
             save;
         self.close_trade();
         self.inventory_open = false;
@@ -2758,6 +2786,7 @@ impl MapView {
         self.ground = ground;
         self.hoards = hoards;
         self.visits = visits;
+        self.quest = quest;
         // Saves from before there were stairs are given them.
         let stairs = self.params().stairs;
         if let Some(map) = self.map.as_mut() {
@@ -2766,6 +2795,11 @@ impl MapView {
                 player.settle(map);
             }
         }
+        // And those from before there were errands, one of them.
+        if self.quest.is_none() {
+            self.set_errand();
+        }
+        self.sync_quest();
         self.clear_floaters();
         self.draw();
         self.sync_figures();
@@ -2822,6 +2856,7 @@ impl MapView {
         );
         save.depth = self.depth;
         save.others.clone_from(&self.levels);
+        save.quest.clone_from(&self.quest);
         let dir = self.saves_dir();
         let path = self.save_path.get_or_insert_with(|| save::fresh_path(&dir));
         match save::write(path, &save) {
@@ -2894,6 +2929,13 @@ impl MapView {
         if depth == self.depth {
             return;
         }
+        if way == Way::Down && self.quest.as_ref().is_some_and(Quest::bars_stairs) {
+            if let Some(player) = self.player.as_ref() {
+                let at = player.position();
+                self.float(at, "the way is barred", Color::from_rgb(1.0, 0.8, 0.4), 56);
+            }
+            return;
+        }
         godot_print!("You take the stairs to depth {}.", depth + 1);
         self.change_level(depth, Arrival::Stairs(way));
         if let Some(player) = self.player.as_ref() {
@@ -2916,6 +2958,7 @@ impl MapView {
             ground: self.ground.clone(),
             hoards: self.hoards.clone(),
             visits: self.visits.clone(),
+            quest: self.quest.clone(),
         };
         self.close_trade();
         self.digging = false;
@@ -2933,7 +2976,8 @@ impl MapView {
 
     /// Puts a level back as it was left, with the player come to it.
     fn return_to(&mut self, level: Level, arrival: Arrival) {
-        let Level { map, horde, flock, ground, hoards, visits } = level;
+        let Level { map, horde, flock, ground, hoards, visits, quest } = level;
+        self.quest = quest;
         self.bounds = map.bounds();
         if let Some(player) = self.player.as_mut() {
             let spot = arrival.spot(&map, player);
@@ -2951,6 +2995,7 @@ impl MapView {
         self.sync_small_figures();
         self.sync_items();
         self.sync_hoard_marks();
+        self.sync_quest();
         self.show_warning();
     }
 
@@ -3108,6 +3153,71 @@ impl MapView {
     fn expect_visits(&mut self) {
         self.close_trade();
         self.visits = Visits::new(mix(self.level_seed() ^ TRADER_STREAM));
+    }
+
+    /// Gives the level its errand, with what shows of it.
+    fn set_errand(&mut self) {
+        let seed = mix(self.level_seed() ^ QUEST_STREAM);
+        self.quest = self.map.as_ref().and_then(|map| Quest::make(map, seed));
+        self.sync_quest();
+    }
+
+    /// Lets the player get on with the errand, and tells of it.
+    fn run_errand(&mut self) {
+        let (Some(quest), Some(player)) = (self.quest.as_mut(), self.player.as_mut()) else {
+            return;
+        };
+        let level = player.level();
+        let news = quest.update(player);
+        if news.is_empty() {
+            return;
+        }
+        let (x, y) = player.position();
+        let climbed = Some(player.level()).filter(|&now| now > level);
+        let color = Color::from_rgb(1.0, 0.9, 0.45);
+        for (line, item) in (0..).zip(&news) {
+            let text = match *item {
+                Errands::Gathered { goods, .. } => format!("+1 {}", goods.name()),
+                Errands::HandedOver { left } => format!("thanks, {left} to go"),
+                Errands::Paid { coins, experience } => {
+                    format!("Quest done! +{} +{experience} xp", money(coins))
+                }
+                Errands::Unbarred { latch, experience } => {
+                    format!("The {} opens the way down! +{experience} xp", latch.name())
+                }
+            };
+            godot_print!("{text}");
+            self.float((x, y - line as f32 * 0.6), &text, color, 64);
+        }
+        self.show_experience(&[], climbed);
+        self.sync_quest();
+    }
+
+    /// Makes the figures of the errand afresh.
+    fn sync_quest(&mut self) {
+        if let Some(mut old) = self.quest_figures.take() {
+            old.queue_free();
+        }
+        let Some(quest) = self.quest.as_ref() else {
+            return;
+        };
+        let mut holder = Node3D::new_alloc();
+        match quest.errand() {
+            Errand::Gather { goods, to, at, lying, .. } => {
+                for &pos in lying {
+                    holder.add_child(&goods_figure(*goods, pos));
+                }
+                holder.add_child(&receiver_figure(*to, *at));
+            }
+            Errand::Unbar { latch, at, done } => {
+                holder.add_child(&latch_figure(*latch, *at, *done));
+                if !*done && let Some(stair) = self.map.as_ref().and_then(Map::stairs_down) {
+                    holder.add_child(&bars_figure(stair));
+                }
+            }
+        }
+        self.base_mut().add_child(&holder);
+        self.quest_figures = Some(holder);
     }
 
     /// Lets the trader come and go, and tells of it.
@@ -3482,8 +3592,10 @@ impl MapView {
             } else {
                 "You are dead. Press Enter to start over.".to_string()
             };
+            let errand = self.quest.as_ref().map_or(String::new(), Quest::describe);
             status.set_text(&format!(
-                "Depth {}   {}     {text}     {}
+                "{errand}
+Depth {}   {}     {text}     {}
 Carrying {}     {}     Search {}%",
                 self.depth + 1,
                 standing(player),
@@ -3954,7 +4066,7 @@ Carrying {}     {}     Search {}%",
         status.set_v_grow_direction(GrowDirection::BEGIN);
         status.set_offset(Side::LEFT, 12.0);
         status.set_offset(Side::BOTTOM, -10.0);
-        // Just above that: the status is two lines tall.
+        // Just above that: the status is three lines tall.
         let mut notice = Label::new_alloc();
         notice.add_theme_font_size_override("font_size", 20);
         notice.add_theme_constant_override("outline_size", 6);
@@ -3965,7 +4077,7 @@ Carrying {}     {}     Search {}%",
         notice.set_anchors_and_offsets_preset(LayoutPreset::BOTTOM_LEFT);
         notice.set_v_grow_direction(GrowDirection::BEGIN);
         notice.set_offset(Side::LEFT, 12.0);
-        notice.set_offset(Side::BOTTOM, -90.0);
+        notice.set_offset(Side::BOTTOM, -124.0);
         self.notice = Some(notice);
         self.base_mut().add_child(&layer);
         self.label = Some(label);
@@ -4369,6 +4481,156 @@ impl Arrival {
         }
         .unwrap_or_else(|| Player::spawn(map).tile())
     }
+}
+
+/// A part of a figure at `at`.
+fn part<M: Inherits<Mesh>>(mesh: Gd<M>, color: (f32, f32, f32), at: Vector3) -> Gd<MeshInstance3D> {
+    let mut part = MeshInstance3D::new_alloc();
+    part.set_mesh(&mesh.upcast::<Mesh>());
+    part.set_material_override(&figure_paint(color).upcast::<Material>());
+    part.set_position(at);
+    part
+}
+
+fn block(width: f32, height: f32, depth: f32) -> Gd<BoxMesh> {
+    let mut mesh = BoxMesh::new_gd();
+    mesh.set_size(Vector3::new(width, height, depth));
+    mesh
+}
+
+fn drum(bottom: f32, top: f32, height: f32) -> Gd<CylinderMesh> {
+    let mut mesh = CylinderMesh::new_gd();
+    mesh.set_bottom_radius(bottom);
+    mesh.set_top_radius(top);
+    mesh.set_height(height);
+    mesh
+}
+
+fn ball(radius: f32) -> Gd<SphereMesh> {
+    let mut mesh = SphereMesh::new_gd();
+    mesh.set_radius(radius);
+    mesh.set_height(radius * 2.0);
+    mesh
+}
+
+/// A name standing over a figure.
+fn name_tag(text: &str, height: f32) -> Gd<Label3D> {
+    let mut name = Label3D::new_alloc();
+    name.set_billboard_mode(BillboardMode::ENABLED);
+    name.set_draw_flag(DrawFlags::DISABLE_DEPTH_TEST, true);
+    // The mark is bigger than a name, to catch the eye from afar.
+    name.set_font_size(if text == "!" { 112 } else { 72 });
+    name.set_outline_size(22);
+    name.set_pixel_size(0.008);
+    name.set_text(text);
+    name.set_modulate(Color::from_rgb(1.0, 0.9, 0.45));
+    name.set_position(Vector3::new(0.0, height, 0.0));
+    name
+}
+
+fn standing_at(pos: TilePos) -> Gd<Node3D> {
+    let mut root = Node3D::new_alloc();
+    root.set_position(Vector3::new(pos.x as f32, 0.0, pos.y as f32));
+    root
+}
+
+/// One of the things to gather, lying on the floor.
+fn goods_figure(goods: Goods, pos: TilePos) -> Gd<Node3D> {
+    let mut root = standing_at(pos);
+    let up = |y| Vector3::new(0.0, y, 0.0);
+    match goods {
+        Goods::Glowcaps => {
+            root.add_child(&part(drum(0.07, 0.05, 0.22), (0.85, 0.85, 0.75), up(0.11)));
+            root.add_child(&part(drum(0.2, 0.04, 0.16), (0.3, 1.0, 0.7), up(0.28)));
+        }
+        Goods::Ledgers => {
+            root.add_child(&part(block(0.34, 0.12, 0.44), (0.55, 0.12, 0.1), up(0.08)));
+            root.add_child(&part(block(0.3, 0.06, 0.4), (0.95, 0.9, 0.75), up(0.17)));
+        }
+        Goods::Shards => {
+            root.add_child(&part(drum(0.14, 0.0, 0.4), (0.35, 0.75, 1.0), up(0.2)));
+        }
+        Goods::Bells => {
+            root.add_child(&part(drum(0.18, 0.08, 0.24), (0.95, 0.7, 0.15), up(0.12)));
+            root.add_child(&part(ball(0.06), (0.95, 0.7, 0.15), up(0.28)));
+        }
+    }
+    root.add_child(&name_tag("!", 0.8));
+    root
+}
+
+/// Who or what the things are brought to.
+fn receiver_figure(to: Receiver, pos: TilePos) -> Gd<Node3D> {
+    let mut root = standing_at(pos);
+    let up = |y| Vector3::new(0.0, y, 0.0);
+    match to {
+        Receiver::Handcart => {
+            root.add_child(&part(block(0.8, 0.26, 0.55), (0.52, 0.33, 0.16), up(0.4)));
+            for side in [-0.3, 0.3] {
+                let mut wheel = part(drum(0.2, 0.2, 0.08), (0.2, 0.17, 0.15), Vector3::new(side, 0.2, 0.3));
+                wheel.set_rotation_degrees(Vector3::new(90.0, 0.0, 0.0));
+                root.add_child(&wheel);
+            }
+            root.add_child(&part(block(0.5, 0.06, 0.06), (0.4, 0.26, 0.12), Vector3::new(0.6, 0.45, 0.0)));
+        }
+        Receiver::Scholar => {
+            root.add_child(&part(drum(0.28, 0.16, 0.75), (0.15, 0.35, 0.65), up(0.38)));
+            root.add_child(&part(ball(0.16), (0.9, 0.72, 0.55), up(0.9)));
+            root.add_child(&part(drum(0.2, 0.2, 0.08), (0.12, 0.2, 0.4), up(1.06)));
+        }
+    }
+    root.add_child(&name_tag(to.name(), 1.5));
+    root
+}
+
+/// What opens the way down: a lever thrown over, or a thing that goes from its
+/// stand once taken.
+fn latch_figure(latch: Latch, pos: TilePos, done: bool) -> Gd<Node3D> {
+    let mut root = standing_at(pos);
+    let up = |y| Vector3::new(0.0, y, 0.0);
+    let brass = (0.95, 0.75, 0.2);
+    match latch {
+        Latch::Lever => {
+            root.add_child(&part(block(0.4, 0.2, 0.3), (0.45, 0.42, 0.4), up(0.1)));
+            let lean: f32 = if done { 40.0 } else { -40.0 };
+            let mut arm = Node3D::new_alloc();
+            arm.set_position(up(0.2));
+            arm.set_rotation_degrees(Vector3::new(0.0, 0.0, lean));
+            arm.add_child(&part(block(0.08, 0.5, 0.08), (0.35, 0.25, 0.15), up(0.25)));
+            arm.add_child(&part(ball(0.09), (0.85, 0.2, 0.15), up(0.55)));
+            root.add_child(&arm);
+        }
+        Latch::Key | Latch::Seal => {
+            root.add_child(&part(drum(0.2, 0.14, 0.4), (0.45, 0.42, 0.4), up(0.2)));
+            if done {
+                return root;
+            }
+            if latch == Latch::Key {
+                root.add_child(&part(block(0.34, 0.06, 0.06), brass, up(0.45)));
+                root.add_child(&part(drum(0.1, 0.1, 0.06), brass, Vector3::new(-0.2, 0.45, 0.0)));
+            } else {
+                root.add_child(&part(drum(0.16, 0.16, 0.08), brass, up(0.45)));
+                root.add_child(&part(ball(0.06), (0.7, 0.15, 0.1), up(0.52)));
+            }
+        }
+    }
+    if !done {
+        root.add_child(&name_tag("!", 1.1));
+    }
+    root
+}
+
+/// Iron bars across the way down.
+fn bars_figure(pos: TilePos) -> Gd<Node3D> {
+    let mut root = standing_at(pos);
+    let iron = (0.28, 0.3, 0.36);
+    for x in [-0.3, -0.1, 0.1, 0.3] {
+        root.add_child(&part(block(0.07, 0.07, 1.0), iron, Vector3::new(x, 0.12, 0.0)));
+    }
+    for z in [-0.3, 0.3] {
+        root.add_child(&part(block(0.9, 0.07, 0.07), iron, Vector3::new(0.0, 0.14, z)));
+    }
+    root
 }
 
 /// Steps climbing from the floor, pale towards the top.

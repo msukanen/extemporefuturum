@@ -15,6 +15,7 @@ pub mod inventory;
 pub mod item;
 pub mod map;
 pub mod player;
+pub mod quest;
 pub mod rng;
 pub mod save;
 pub mod search;

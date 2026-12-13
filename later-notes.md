@@ -183,6 +183,12 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Changing a test window setting, or starting over, forgets the other levels.
 - Not yet: enemies following on the stairs, a surface above the top level, more than one way down, or levels getting harder with depth. The stairs are one tile; a bigger figure or a mark on screen may be wanted.
 
+## Quests
+
+- Built: one per level, made from the level seed (`quest.rs`). Either gather `GATHER_FEWEST`..`GATHER_MOST` of something and hand it to a handcart or a stranded scholar (coins and experience, optional), or find a lever, key or seal before the stairs down will open (experience). Quest things weigh nothing and cannot be sold or dropped; handing over may be done in parts.
+- A chasm still gets past barred stairs, at the risk of dying in the fall (decided: fine). One can climb back up through them, but they stay barred from above until what opens them is found.
+- Not yet: more kinds (kill, escort, deliver between levels), words from the quest giver, a mark or arrow pointing the way, quest things in secret rooms or behind enemies, rewards that grow with depth.
+
 ## Chasms, depths and fishing
 
 - Built: a chasm across the map (like the river, but only on floor), crossed by laying planks (`PLANKS_PER_TILE` each tile, at digging pace) or by walking into it, which costs `FALL_DAMAGE_PERCENT` of the most hit points and lands the player on a new map one depth down, near where they fell. The pack comes along; nothing on the level above does.

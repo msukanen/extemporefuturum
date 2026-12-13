@@ -21,6 +21,7 @@ use extfut::map::{
 };
 use extfut::map::PropParams;
 use extfut::player::{Edge, Player, SEARCH_REACH, Searching};
+use extfut::quest::{Errand, Quest};
 use extfut::rng::{Rng, mix};
 use extfut::save::{Level, SaveGame};
 use extfut::trade::Visits;
@@ -77,6 +78,7 @@ fn level(seed: u64, params: &MapParams, rng: &mut Rng) -> Level {
         ground: Ground::scatter(&map, mix(seed ^ 3), rng.range(0, 60) as u32),
         hoards: Hoards::bury(&map, mix(seed ^ 4), rng.range(0, 10) as u32),
         visits: Visits::new(mix(seed ^ 5)),
+        quest: Quest::make(&map, mix(seed ^ 6)),
         map,
     }
 }
@@ -84,7 +86,7 @@ fn level(seed: u64, params: &MapParams, rng: &mut Rng) -> Level {
 /// One world, played by the bot. Panics on anything amiss.
 fn play(seed: u64, params: &MapParams) {
     let mut rng = Rng::new(mix(seed ^ 0xb07));
-    let Level { mut map, mut horde, mut flock, mut ground, mut hoards, mut visits } =
+    let Level { mut map, mut horde, mut flock, mut ground, mut hoards, mut visits, mut quest } =
         level(seed, params, &mut rng);
     let mut player = Player::spawn(&map);
     // Half the time ready to bridge and fish; otherwise chasms are fallen into.
@@ -141,9 +143,9 @@ fn play(seed: u64, params: &MapParams) {
                 _ => depth + 1,
             };
             if to != depth {
-                others.insert(depth, Level { map, horde, flock, ground, hoards, visits });
+                others.insert(depth, Level { map, horde, flock, ground, hoards, visits, quest });
                 depth = to;
-                Level { map, horde, flock, ground, hoards, visits } =
+                Level { map, horde, flock, ground, hoards, visits, quest } =
                     others.remove(&depth).unwrap_or_else(|| {
                         let mut with = *params;
                         with.stairs.up = depth > 0;
@@ -185,6 +187,19 @@ fn play(seed: u64, params: &MapParams) {
             }
         }
         player.fish(&map, heading == (0.0, 0.0), FRAME);
+        if let Some(quest) = quest.as_mut() {
+            // The bot would seldom get to what the errand is about by itself.
+            if frame % 250 == 130 {
+                let spot = match quest.errand() {
+                    Errand::Gather { at, lying, .. } => Some(*lying.first().unwrap_or(at)),
+                    Errand::Unbar { at, .. } => Some(*at),
+                };
+                if let Some(spot) = spot.filter(|&spot| map.is_passable(spot)) {
+                    player.move_to(spot);
+                }
+            }
+            quest.update(&mut player);
+        }
         // Secret rooms: leant on, noticed, searched for, and now and then
         // flung open from afar.
         let mut found: Vec<usize> = player.lean(&map, heading.0, heading.1, FRAME).into_iter().collect();
@@ -256,6 +271,7 @@ fn play(seed: u64, params: &MapParams) {
                 SaveGame::new(0, map.clone(), player.clone(), horde.clone(), flock.clone(), ground.clone(), hoards.clone(), visits.clone());
             let mut save = save;
             save.others.clone_from(&others);
+            save.quest.clone_from(&quest);
             let back = SaveGame::from_json(&save.to_json()).expect("the save reads back");
             assert_eq!(back.to_json(), save.to_json(), "the save does not read back the same");
         }

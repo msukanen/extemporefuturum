@@ -156,6 +156,9 @@ yet.
 | Stone grinding open, then a small fanfare | A secret room is found | `MapView::open_secret()` | built |
 | Knuckles tapping along a wall | A search under way | `Searching::Busy` | built |
 | Steps on stone stairs, climbing or descending | Taking the stairs to another level | `MapView::climb` | built |
+| A small chime | Taking up a thing for a quest | `News::Gathered` | built |
+| A short fanfare | A quest done | `News::Paid`, `News::Unbarred` | built |
+| Iron bars rattled, then grinding open | Trying barred stairs, and their opening | `MapView::climb`, `News::Unbarred` | built |
 
 ## General thoughts
 
