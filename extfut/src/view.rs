@@ -896,6 +896,12 @@ impl MapView {
             }
             return;
         }
+        // The dead have only the one thing to ask for.
+        let dead = self.player.as_ref().is_some_and(|player| !player.is_alive());
+        if dead && matches!(key, Key::ENTER | Key::KP_ENTER) {
+            self.respawn();
+            return;
+        }
         if self.trade_key(key, shift) {
             return;
         }
@@ -983,6 +989,7 @@ impl MapView {
             Pad::Use => self.press_key(Key::ENTER, false),
             Pad::Drop => self.press_key(Key::DELETE, false),
             Pad::Search => self.press_key(Key::E, false),
+            Pad::Again => self.press_key(Key::ENTER, false),
             Pad::ZoomIn => self.scale_zoom(1.0 / 1.4),
             Pad::ZoomOut => self.scale_zoom(1.4),
         }
@@ -992,6 +999,8 @@ impl MapView {
     fn touch_mode(&self) -> Mode {
         if self.trading() || self.test_window.as_ref().is_some_and(TestWindow::is_open) {
             Mode::Window
+        } else if self.player.as_ref().is_some_and(|player| !player.is_alive()) {
+            Mode::Dead
         } else if self.inventory_open {
             Mode::Pack
         } else {
@@ -3590,7 +3599,9 @@ impl MapView {
                     player.stats().hit_points
                 )
             } else {
-                "You are dead. Press Enter to start over.".to_string()
+                let touching = self.touch.as_ref().is_some_and(TouchControls::is_enabled);
+                let how = if touching { "Tap Start over." } else { "Press Enter to start over." };
+                format!("You are dead. {how}")
             };
             let errand = self.quest.as_ref().map_or(String::new(), Quest::describe);
             status.set_text(&format!(

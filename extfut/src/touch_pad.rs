@@ -72,6 +72,8 @@ pub enum Mode {
     /// Something that fills the middle of the screen, which only the way out of
     /// it is shown for.
     Window,
+    /// Dead, which leaves only starting over.
+    Dead,
 }
 
 /// One button.
@@ -93,10 +95,12 @@ pub enum Pad {
     Use,
     Drop,
     Search,
+    /// Starts over, once dead.
+    Again,
 }
 
 impl Pad {
-    pub const ALL: [Pad; 15] = [
+    pub const ALL: [Pad; 16] = [
         Pad::Search,
         Pad::Attack,
         Pad::Pack,
@@ -112,6 +116,7 @@ impl Pad {
         Pad::Down,
         Pad::Use,
         Pad::Drop,
+        Pad::Again,
     ];
 
     /// What the button says.
@@ -132,6 +137,7 @@ impl Pad {
             Pad::Use => "Use",
             Pad::Drop => "Drop",
             Pad::Search => "Search",
+            Pad::Again => "Start over",
         }
     }
 
@@ -177,6 +183,13 @@ pub fn layout(canvas: Point, insets: Insets, mode: Mode) -> Layout {
     let mut pads = Vec::new();
     let mut stick = None;
     match mode {
+        // Away from where the thumbs were, so that a blow still being struck
+        // at the moment of death does not start over unasked.
+        Mode::Dead => {
+            let (w, h) = (unit * 3.6, unit * 1.4);
+            let middle = (left + right) / 2.0;
+            pads.push((Pad::Again, Rect::new(middle - w / 2.0, height * 0.62, w, h)));
+        }
         Mode::Window => pads.push((Pad::Close, Rect::new(right - big, bottom - big, big, big))),
         Mode::Play | Mode::Pack => {
             let radius = height * 0.13;

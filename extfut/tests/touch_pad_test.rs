@@ -108,6 +108,19 @@ fn the_pack_adds_buttons_for_choosing_from_it() {
 }
 
 #[test]
+fn the_dead_get_only_a_way_to_start_over_clear_of_the_thumbs() {
+    let dead = lay(Mode::Dead, Insets::default());
+    assert!(dead.stick.is_none());
+    assert_eq!(dead.pads.len(), 1);
+    let (pad, again) = dead.pads[0];
+    assert_eq!(pad, Pad::Again);
+    let play = lay(Mode::Play, Insets::default());
+    for (there, rect) in &play.pads {
+        assert!(!overlap(&again, rect), "it is where {there:?} was");
+    }
+}
+
+#[test]
 fn a_window_shows_only_the_way_out() {
     let window = lay(Mode::Window, Insets::default());
     assert!(window.stick.is_none());
@@ -119,7 +132,7 @@ fn a_window_shows_only_the_way_out() {
 fn nothing_goes_into_the_edges_that_are_given_up() {
     // A camera at the left edge, as on the phone in landscape, and a gesture bar below.
     let insets = Insets { left: 140.0, top: 20.0, right: 60.0, bottom: 50.0 };
-    for mode in [Mode::Play, Mode::Pack, Mode::Window] {
+    for mode in [Mode::Play, Mode::Pack, Mode::Window, Mode::Dead] {
         let layout = lay(mode, insets);
         for (pad, rect) in &layout.pads {
             assert!(inside(rect, SCREEN, insets), "{pad:?} in {mode:?} is out of bounds: {rect:?}");
