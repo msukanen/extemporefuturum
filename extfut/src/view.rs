@@ -123,6 +123,9 @@ const TRADER_STREAM: u64 = 0x5452_4144_4500_0001;
 /// Likewise for what is buried.
 const HOARD_STREAM: u64 = 0x484f_4152_4400_0001;
 /// And for each level further down, which is a map of its own.
+/// Beside what is carried that is better than what is equipped.
+const UPGRADE_MARK: &str = "\u{25b2}";
+
 const QUEST_STREAM: u64 = 0x5155_4553_5400_0001;
 const DEPTH_STREAM: u64 = 0x4445_4550_4552_0001;
 /// How far below the floor the bottom of a chasm shows.
@@ -3470,13 +3473,15 @@ impl MapView {
             } else {
                 String::new()
             };
+            // Something to wear or wield that beats what is on.
+            let better = if player.is_upgrade(kind) { UPGRADE_MARK } else { "\u{2003}" };
             let note = match kind.fitting() {
                 _ if kind.heals() > 0 => "   (food)".to_string(),
                 Some(fitting) => format!("   ({})", fitting.describe()),
                 None => String::new(),
             };
             lines.push(format!(
-                "{mark} {}{count}   {}{note}",
+                "{mark}{better} {}{count}   {}{note}",
                 kind.label(),
                 kilograms(stack.grams())
             ));
@@ -3487,7 +3492,7 @@ impl MapView {
         }
         lines.push(String::new());
         lines.push("Up / Down: choose   Enter: eat, equip, or take off (on an empty place: wear the best)".to_string());
-        lines.push("Delete: drop one   Shift + Delete: drop the stack".to_string());
+        lines.push(format!("Delete: drop one   Shift + Delete: drop the stack   {UPGRADE_MARK}: better than what you have on"));
         panel.set_text(&lines.join("\n"));
     }
 

@@ -471,3 +471,48 @@ fn the_best_for_a_place_is_found_among_what_is_carried() {
     let head = player.best_for(Slot::Head).unwrap();
     assert_eq!(player.inventory().stacks()[head].kind().name(), "iron helm");
 }
+
+/// The number of the stack holding `kind`.
+fn stack_of(player: &Player, kind: &ItemKind) -> usize {
+    player.inventory().stacks().iter().position(|stack| std::ptr::eq(stack.kind(), kind)).unwrap()
+}
+
+#[test]
+fn anything_to_wield_or_wear_beats_going_without() {
+    let player = Player::at(TilePos::new(0, 0));
+    for kind in [&RUSTY_KNIFE, &SPEAR, &LEATHER_CAP, &SCRAP_BREASTPLATE, &WORN_BOOTS] {
+        assert!(player.is_upgrade(kind), "{} should beat nothing", kind.name());
+    }
+}
+
+#[test]
+fn a_digging_tool_must_beat_bare_hands_and_a_rod_does_not() {
+    let player = Player::at(TilePos::new(0, 0));
+    assert!(player.is_upgrade(&SHOVEL));
+    assert!(player.is_upgrade(&PICKAXE));
+    assert!(!player.is_upgrade(&extfut::item::FISHING_ROD), "a rod digs worse than hands");
+}
+
+#[test]
+fn only_what_is_better_than_what_is_on_counts() {
+    let mut player = Player::at(TilePos::new(0, 0));
+    player.pick_up(&LEATHER_CAP, 1);
+    player.pick_up(&IRON_HELM, 1);
+    let cap = stack_of(&player, &LEATHER_CAP);
+    assert!(player.use_item(cap).is_some());
+    assert!(player.is_upgrade(&IRON_HELM), "better than the cap on the head");
+    assert!(!player.is_upgrade(&LEATHER_CAP), "no better than itself");
+    let helm = stack_of(&player, &IRON_HELM);
+    assert!(player.use_item(helm).is_some());
+    assert!(!player.is_upgrade(&IRON_HELM));
+    assert!(!player.is_upgrade(&LEATHER_CAP), "worse than the helm now on");
+    // A different place is a different matter.
+    assert!(player.is_upgrade(&WORN_BOOTS));
+}
+
+#[test]
+fn what_cannot_be_equipped_is_never_an_upgrade() {
+    let player = Player::at(TilePos::new(0, 0));
+    assert!(!player.is_upgrade(&SPOON));
+    assert!(!player.is_upgrade(&CRACKED_CAULDRON));
+}

@@ -416,6 +416,12 @@ impl Player {
         Some(Used::Equipped { kind, replaced })
     }
 
+    /// Whether `kind` would do its job better than what they have equipped for
+    /// it, or than going without. What cannot be equipped never does.
+    pub fn is_upgrade(&self, kind: &ItemKind) -> bool {
+        kind.fitting().is_some_and(|fitting| fitting.worth() > self.equipment.worth_in(fitting.slot()))
+    }
+
     /// The number of the stack holding the best of what they carry that fits
     /// `slot`, if any does.
     pub fn best_for(&self, slot: Slot) -> Option<usize> {

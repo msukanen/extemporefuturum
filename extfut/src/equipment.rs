@@ -78,6 +78,18 @@ impl Equipment {
         gear
     }
 
+    /// How good what is in `slot` is at its job, as [Fitting::worth] has it;
+    /// empty-handed, that of bare hands for digging and nothing for the rest.
+    pub fn worth_in(&self, slot: Slot) -> f32 {
+        match self.worn(slot).and_then(ItemKind::fitting) {
+            Some(fitting) => fitting.worth(),
+            None if slot == Slot::Tool => {
+                Fitting::Digger { effort: BARE_HANDS.effort, interval: BARE_HANDS.interval }.worth()
+            }
+            None => 0.0,
+        }
+    }
+
     /// What they dig with: the tool, or else their bare hands.
     pub fn digger(&self) -> Digger {
         match self.worn(Slot::Tool).and_then(ItemKind::fitting) {
