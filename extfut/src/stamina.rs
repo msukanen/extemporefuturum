@@ -12,6 +12,18 @@ pub const REGAIN_PER_SECOND: f32 = 8.0;
 /// The share of the capacity that must be back for the exhausted to be fit again.
 pub const RESTED_SHARE: f32 = 0.25;
 
+/// Stamina each blow struck takes.
+pub const BLOW_COST: f32 = 4.0;
+/// Seconds after a blow before any stamina comes back, so that it takes a
+/// breather out of the fight to get it back.
+pub const BLOW_PAUSE: f32 = 1.0;
+/// The share of the capacity under which blows begin to weaken.
+pub const WINDED_SHARE: f32 = 0.5;
+/// What a blow does, as a share of its full damage, with nothing left. It
+/// falls from the whole at [WINDED_SHARE] to this, and past it, the exhausted
+/// cannot strike at all.
+pub const WEAKEST_BLOW: f32 = 0.4;
+
 /// The most stamina somebody of `level` (from 1) can have.
 pub const fn capacity(level: u32) -> u32 {
     BASE_STAMINA + STAMINA_PER_LEVEL * level.saturating_sub(1)
@@ -22,12 +34,15 @@ pub const fn capacity(level: u32) -> u32 {
 pub struct Stamina {
     current: f32,
     exhausted: bool,
+    /// Seconds of rest that do not count yet, after a blow.
+    #[serde(default)]
+    pause: f32,
 }
 
 impl Stamina {
     /// A full measure for the first level.
     pub const fn new() -> Self {
-        Self { current: BASE_STAMINA as f32, exhausted: false }
+        Self { current: BASE_STAMINA as f32, exhausted: false, pause: 0.0 }
     }
 
     /// What is left, from 0 up to the capacity.
@@ -51,11 +66,21 @@ impl Stamina {
         }
     }
 
-    /// Lets `seconds` of rest pass, up to `capacity`.
+    /// Puts off what rest brings back for `seconds`, or for the rest of a pause
+    /// already on if that is longer.
+    pub fn pause_for(&mut self, seconds: f32) {
+        self.pause = self.pause.max(seconds);
+    }
+
+    /// Lets `seconds` of rest pass, up to `capacity`. Whatever a pause has left
+    /// goes first, and brings nothing.
     pub fn regain(&mut self, seconds: f32, capacity: u32) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
+        let waited = seconds.min(self.pause);
+        self.pause -= waited;
+        let seconds = seconds - waited;
         let capacity = capacity as f32;
         self.current = (self.current + REGAIN_PER_SECOND * seconds).min(capacity);
         if self.exhausted && self.current >= capacity * RESTED_SHARE {
@@ -67,6 +92,7 @@ impl Stamina {
     pub fn refill(&mut self, capacity: u32) {
         self.current = capacity as f32;
         self.exhausted = false;
+        self.pause = 0.0;
     }
 
     /// Keeps what is left within `capacity`.

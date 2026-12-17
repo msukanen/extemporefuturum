@@ -207,3 +207,13 @@ carry the rest (see the distant roar in [sound-notes.md](sound-notes.md)).
 - Search ranks up by `SEARCH_RANK_PERCENT` of what is left: each level gained, each room leant open, each hoard dug up that no map had marked. Rooms the skill finds teach nothing.
 - Fighting close to a hidden door floats "There's a secret nearby", until there is a sound for it.
 - Still to think about: what a secret room holds (now a few things from the hoard list, no coins), shapes other than a small rectangle, and traps or dwellers inside.
+
+## Stamina in combat
+
+Every blow struck costs stamina (`BLOW_COST`) and holds off regaining it for a
+moment (`BLOW_PAUSE`), so holding a choke point drains it and stepping out of
+reach is the breather. Below `WINDED_SHARE` of the capacity blows weaken, down
+to `WEAKEST_BLOW` of their damage at nothing; exhausted, they stop until a
+quarter is back, as for swimming. All of these are first guesses, to be
+tuned with the rest of the numbers. Not yet decided: whether enemies should
+tire too.

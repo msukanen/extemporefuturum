@@ -455,7 +455,7 @@ impl Horde {
             player.fighter.recover(slice);
             if player.fighter.is_ready() {
                 // Anything that fights back comes first.
-                let blow = if !attacking {
+                let blow = if !attacking || !player.can_strike() {
                     None
                 } else if let Some(index) = self.target(map, player) {
                     Some(self.strike(index, player))
@@ -494,10 +494,9 @@ impl Horde {
 
     /// Lands the player's blow on enemy number `index`.
     fn strike(&mut self, index: usize, player: &mut Player) -> Blow {
-        // What this blow does, before any level it earns adds to the next.
-        let damage = player.stats().attack;
+        // What this blow does is taken before any level it earns adds to the next.
         let enemy = &mut self.enemies[index];
-        let fatal = player.fighter.strike(&mut enemy.fighter);
+        let (damage, fatal) = player.strike(&mut enemy.fighter);
         let at = enemy.position();
         let mut experience = 0;
         if fatal {

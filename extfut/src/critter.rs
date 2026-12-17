@@ -433,10 +433,9 @@ impl Flock {
 
     /// Lands the player's blow on critter number `index`.
     pub(crate) fn strike(&mut self, index: usize, player: &mut Player) -> Blow {
-        // What this blow does, before any level it earns adds to the next.
-        let damage = player.stats().attack;
+        // What this blow does is taken before any level it earns adds to the next.
         let critter = &mut self.critters[index];
-        let fatal = player.fighter.strike(&mut critter.fighter);
+        let (damage, fatal) = player.strike(&mut critter.fighter);
         let at = critter.position();
         let mut experience = 0;
         if fatal {

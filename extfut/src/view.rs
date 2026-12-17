@@ -4207,7 +4207,11 @@ fn standing(player: &Player) -> String {
 
 /// The player's stamina, and how well they swim.
 fn fitness(player: &Player) -> String {
-    let tired = if player.is_exhausted() { " (exhausted)" } else { "" };
+    let tired = match (player.is_exhausted(), player.is_winded()) {
+        (true, _) => " (exhausted)",
+        (false, true) => " (winded)",
+        _ => "",
+    };
     format!(
         "Stamina {} / {}{tired}   Swim {}",
         player.stamina().round(),

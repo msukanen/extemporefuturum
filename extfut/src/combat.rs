@@ -179,10 +179,14 @@ impl Fighter {
     /// Lands a blow on `other`, after which it takes a while to be ready again.
     /// True if it killed.
     pub fn strike(&mut self, other: &mut Self) -> bool {
+        self.strike_for(other, self.stats().attack)
+    }
+
+    /// Lands a blow that does `damage`, which need not be all it could.
+    pub fn strike_for(&mut self, other: &mut Self, damage: u32) -> bool {
         // Whatever this blow came late by counts towards the next.
-        let stats = self.stats();
-        self.wait += stats.attack_speed.recip();
-        other.hurt(stats.attack)
+        self.wait += self.stats().attack_speed.recip();
+        other.hurt(damage)
     }
 
     /// Passes up the chance to strike. Time with nobody to hit is not saved up.

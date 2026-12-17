@@ -3,8 +3,10 @@ mod common;
 use extfut::combat::Stats;
 use extfut::map::{Cover, Map, MapParams, RiverParams, TilePos};
 use extfut::player::{PLAYER_STATS, Player};
+use extfut::enemy::{Enemy, Horde};
 use extfut::stamina::{
-    BASE_STAMINA, REGAIN_PER_SECOND, RESTED_SHARE, STAMINA_PER_LEVEL, Stamina, capacity,
+    BASE_STAMINA, BLOW_COST, BLOW_PAUSE, REGAIN_PER_SECOND, RESTED_SHARE, STAMINA_PER_LEVEL,
+    Stamina, WEAKEST_BLOW, capacity,
 };
 use extfut::swimming::{
     self, DROWNING, EXHAUSTED_PACE, MAX_SWIMMING, PRACTICE_STEP, Swimming, drain,
@@ -381,4 +383,123 @@ fn catching_ones_breath_fills_the_stamina_and_ends_exhaustion() {
     player.catch_breath();
     assert!(!player.is_exhausted());
     assert_eq!(player.stamina(), player.stamina_capacity() as f32);
+}
+
+/// Nobody's idea of a threat, and in no danger either.
+const BYSTANDER: Stats =
+    Stats { hit_points: 1_000_000, attack: 0, attack_speed: 0.0, melee_range: 0.0 };
+
+/// A player and a bystander one tile apart, to hammer at.
+fn punchbag() -> (Map, Player, Horde) {
+    let (map, start) = (0..300)
+        .find_map(|seed| {
+            let map = Map::generate(seed, &MapParams::default());
+            let start = map.tiles().map(|(pos, _)| pos).find(|&pos| {
+                (-1..=2).all(|dx| (-1..=1).all(|dy| map.is_passable(pos.offset(dx, dy))))
+            })?;
+            Some((map, start))
+        })
+        .expect("no open stretch");
+    let mut player = Player::at(start);
+    player.set_stats(Stats { melee_range: 1.0, ..PLAYER_STATS });
+    let mut horde = Horde::default();
+    horde.add(Enemy::at(start.offset(1, 0), 1).with_stats(BYSTANDER));
+    (map, player, horde)
+}
+
+/// Lets `seconds` pass in a fight, hitting if `attacking`; the blows' damage.
+fn pass(map: &Map, player: &mut Player, horde: &mut Horde, attacking: bool, seconds: f32) -> Vec<u32> {
+    (0..(seconds / FRAME).round() as u32)
+        .flat_map(|_| {
+            let blows = horde.fight(map, player, attacking, FRAME);
+            player.walk(map, 0.0, 0.0, FRAME);
+            blows
+        })
+        .map(|blow| blow.damage)
+        .collect()
+}
+
+#[test]
+fn each_blow_struck_takes_stamina() {
+    let (map, mut player, mut horde) = punchbag();
+    let before = player.stamina();
+    let blows = pass(&map, &mut player, &mut horde, true, FRAME);
+    assert_eq!(blows.len(), 1);
+    assert!((before - player.stamina() - BLOW_COST).abs() < 1e-3);
+}
+
+#[test]
+fn no_breath_comes_back_until_a_moment_after_the_last_blow() {
+    let (map, mut player, mut horde) = punchbag();
+    pass(&map, &mut player, &mut horde, true, FRAME);
+    let after_blow = player.stamina();
+    pass(&map, &mut player, &mut horde, false, BLOW_PAUSE * 0.5);
+    assert_eq!(player.stamina(), after_blow, "still catching up with the blow");
+    pass(&map, &mut player, &mut horde, false, BLOW_PAUSE + 1.0);
+    assert!(player.stamina() > after_blow, "a breather brings it back");
+}
+
+/// Hammers away until it is no longer possible; the blows' damage.
+fn until_exhausted(map: &Map, player: &mut Player, horde: &mut Horde) -> Vec<u32> {
+    let mut damage = Vec::new();
+    for _ in 0..(120.0 / FRAME) as u32 {
+        damage.extend(pass(map, player, horde, true, FRAME));
+        if player.is_exhausted() {
+            break;
+        }
+    }
+    damage
+}
+
+#[test]
+fn hammering_on_weakens_the_blows_and_then_stops_them() {
+    let (map, mut player, mut horde) = punchbag();
+    let full = PLAYER_STATS.attack;
+    let blows = until_exhausted(&map, &mut player, &mut horde);
+    assert!(player.is_exhausted(), "it ran out");
+    assert!(blows.len() > 10, "it takes a good while to get that tired");
+    assert_eq!(blows[0], full, "fresh, a blow does all it can");
+    let last = *blows.last().unwrap();
+    assert!(last < full && last as f32 >= (full as f32 * WEAKEST_BLOW).floor());
+    assert!(blows.windows(2).all(|pair| pair[1] <= pair[0]), "never stronger as it goes");
+    // Still hammering gets nowhere for a while, and none of the stamina is back.
+    let more = pass(&map, &mut player, &mut horde, true, 2.0);
+    assert!(more.is_empty(), "exhausted, no blow lands");
+    assert!(player.is_exhausted());
+}
+
+#[test]
+fn a_breather_out_of_the_fight_gets_the_blows_back() {
+    let (map, mut player, mut horde) = punchbag();
+    until_exhausted(&map, &mut player, &mut horde);
+    // Just enough to be fit again.
+    let rest = BLOW_PAUSE + capacity(1) as f32 * RESTED_SHARE / REGAIN_PER_SECOND + 0.2;
+    pass(&map, &mut player, &mut horde, false, rest);
+    assert!(!player.is_exhausted());
+    let blows = pass(&map, &mut player, &mut horde, true, 1.0);
+    assert!(!blows.is_empty(), "can strike again");
+    assert!(blows[0] < PLAYER_STATS.attack, "though not so hard as when fresh");
+}
+
+#[test]
+fn being_winded_shows_before_being_exhausted() {
+    let (map, mut player, mut horde) = punchbag();
+    assert!(!player.is_winded());
+    let mut winded_first = false;
+    for _ in 0..600 {
+        pass(&map, &mut player, &mut horde, true, FRAME);
+        if player.is_winded() {
+            winded_first = !player.is_exhausted();
+            break;
+        }
+    }
+    assert!(winded_first);
+    assert!(player.blow_power() < 1.0 && player.blow_power() >= WEAKEST_BLOW);
+}
+
+#[test]
+fn a_save_from_before_the_pause_still_loads() {
+    let old = r#"{"current":42.0,"exhausted":false}"#;
+    let stamina: Stamina = serde_json::from_str(old).unwrap();
+    assert_eq!(stamina.current(), 42.0);
 }

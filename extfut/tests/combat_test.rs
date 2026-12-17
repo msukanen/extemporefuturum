@@ -75,15 +75,17 @@ fn blows_land_only_within_range() {
 
 #[test]
 fn attack_speed_sets_how_often_blows_come() {
+    // Short of what it takes to tire the player out, which stops their blows.
+    const SPAN: f32 = 3.0;
     let (map, start) = open_stretch(3);
     for speed in [0.5, 0.6, 1.0, 1.5, 1.6, 3.0, 7.0] {
         let stats = Stats { attack_speed: speed, ..reaching(0.5) };
-        let expected = (10.0 * speed) as usize;
+        let expected = (SPAN * speed) as usize;
         let mut player = Player::at(start);
         player.set_stats(stats);
         let mut horde = Horde::default();
         horde.add(Enemy::at(start.offset(1, 0), 1).with_stats(BYSTANDER));
-        let blows = fight(&mut horde, &map, &mut player, true, 10.0).len();
+        let blows = fight(&mut horde, &map, &mut player, true, SPAN).len();
         // One straight away, then one each time they are ready again.
         assert!((expected..=expected + 1).contains(&blows), "{speed}: {blows}");
 
@@ -91,7 +93,7 @@ fn attack_speed_sets_how_often_blows_come() {
         player.set_stats(BYSTANDER);
         let mut horde = Horde::default();
         horde.add(Enemy::at(start.offset(1, 0), 1).with_stats(stats));
-        let blows = fight(&mut horde, &map, &mut player, false, 10.0).len();
+        let blows = fight(&mut horde, &map, &mut player, false, SPAN).len();
         assert!((expected..=expected + 1).contains(&blows), "{speed}: {blows}");
     }
     // Having none means never striking at all.

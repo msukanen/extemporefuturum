@@ -12,7 +12,9 @@ use crate::hoard::{Hoards, Unearthing};
 use crate::inventory::{Inventory, Stack};
 use crate::item::{Fitting, ItemKind, PLANK, RAW_FISH, Slot};
 use crate::map::{Cover, Dig, Map, TilePos, Way};
-use crate::stamina::{self, STAMINA_PER_LEVEL, Stamina};
+use crate::stamina::{
+    self, BLOW_COST, BLOW_PAUSE, STAMINA_PER_LEVEL, Stamina, WEAKEST_BLOW, WINDED_SHARE,
+};
 use crate::strength;
 use crate::swimming::{self, DROWNING, Swimming};
 
@@ -741,6 +743,39 @@ impl Player {
     /// The most stamina they can have, which grows with the level.
     pub const fn stamina_capacity(&self) -> u32 {
         stamina::capacity(self.level())
+    }
+
+    /// Whether stamina is low enough for their blows to be weaker for it, short
+    /// of being exhausted, which stops them altogether.
+    pub fn is_winded(&self) -> bool {
+        !self.is_exhausted() && self.blow_power() < 1.0
+    }
+
+    /// What share of its damage a blow of theirs does just now: the whole of
+    /// it while they have plenty of stamina, then less the less they have.
+    pub fn blow_power(&self) -> f32 {
+        let winded_at = self.stamina_capacity() as f32 * WINDED_SHARE;
+        let left = (self.stamina.current() / winded_at.max(1.0)).clamp(0.0, 1.0);
+        WEAKEST_BLOW + (1.0 - WEAKEST_BLOW) * left
+    }
+
+    /// Whether they have the strength to strike at all.
+    pub fn can_strike(&self) -> bool {
+        self.is_alive() && !self.is_exhausted()
+    }
+
+    /// Strikes `other` with what they have in them, which wears on them and
+    /// holds off their getting their breath back for a moment. Returns the
+    /// damage done, before armor, and whether it killed.
+    pub(crate) fn strike(&mut self, other: &mut Fighter) -> (u32, bool) {
+        let attack = self.stats().attack;
+        let damage = match attack {
+            0 => 0,
+            _ => ((attack as f32 * self.blow_power()).round() as u32).max(1),
+        };
+        self.stamina.spend(BLOW_COST);
+        self.stamina.pause_for(BLOW_PAUSE);
+        (damage, self.fighter.strike_for(other, damage))
     }
 
     /// Whether they ran out of stamina and have not got enough back. Everything
